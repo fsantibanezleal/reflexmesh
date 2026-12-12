@@ -83,6 +83,14 @@ R-014 WHEN a file workflow declares a postcondition, THE validator SHALL bind it
 Gate: tests/test_workflows.py::test_file_write_cannot_claim_an_unrelated_existing_postcondition
 R-015 WHEN urgent cancellation encounters stale, duplicate or unavailable observations, THE metacontroller SHALL satisfy required preconditions before cancelling.
 Gate: tests/test_learning_metacontrol.py::test_urgent_cancellation_respects_observation_prerequisites
+R-016 WHEN a proposal binds resource and capability revisions, THE runtime coordination index SHALL invalidate only proposals whose declared dependencies changed.
+Gate: tests/test_proposals.py::test_resource_change_invalidates_only_dependent_read_and_write_sets
+R-017 WHEN a slow one-step proposal returns after an unrelated observation change, THE opt-in deliberator SHALL require explicit stable goal/capability revisions and an unchanged exact candidate before reuse.
+Gate: tests/test_dependency_scoped_planner.py::test_dependency_scoped_mode_preserves_unchanged_action_after_unrelated_change
+R-020 WHEN M12 uses dependency-scoped invalidation, THE policy SHALL poll without blocking the fast-policy decision path and continue fast control while deliberation is pending.
+Gate: tests/test_learning_metacontrol.py::test_dependency_scoped_m12_keeps_fast_path_nonblocking_and_applies_unaffected_proposal
+R-021 WHEN a scoped proposal has a changed selected-resource, capability, or goal revision, THE policy SHALL reject it and record the terminal status.
+Gate: tests/test_learning_metacontrol.py::test_dependency_scoped_m12_discards_proposal_after_relevant_change
 ```
 
 Feature requirements, design and convergence are in [features](features/). The evidence report is [corrected evaluation](../evaluation/corrected-results.md).

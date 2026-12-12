@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .contracts import Decision, ModelRequiredError, Observation, validate_decision
+from .proposals import PendingProposal, ProposalIndex, StateChange
 
 
 def decision_schema(observation: Observation) -> dict[str, Any]:
@@ -237,25 +238,43 @@ class Deliberation:
     submitted_at: float
     deadline_at: float
     binding: str
+    observation: Observation
     future: concurrent.futures.Future
     status: str = "pending"
     diagnostics: dict[str, Any] = field(default_factory=dict)
 
 
 class AsyncDeliberator:
-    """Bounded planner workers; completed stale proposals never become actions."""
+    """Bounded planner workers; completed stale proposals never become actions.
 
-    def __init__(self, planner: Any, max_pending: int = 2, max_history: int = 4096):
+    ``dependency_scoped`` opts into preserving a one-step action proposal across
+    unrelated state changes. The observation must carry a monotonic integer
+    ``state['goal_revision']`` and ``state['capability_versions']``; the selected
+    candidate must remain byte-for-byte equivalent, including all declared
+    resource versions. Without these explicit bindings the proposal is stale.
+    """
+
+    def __init__(
+        self,
+        planner: Any,
+        max_pending: int = 2,
+        max_history: int = 4096,
+        *,
+        dependency_scoped: bool = False,
+    ):
         if not 1 <= max_pending <= 32:
             raise ValueError("max_pending must be between 1 and 32")
         self.planner = planner
         if max_history < max_pending:
             raise ValueError("max_history must cover pending capacity")
+        self._max_pending = max_pending
         self._max_history = max_history
         self._pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=max_pending, thread_name_prefix="reflexmesh-planner"
         )
         self._requests: dict[str, Deliberation] = {}
+        self._proposal_index = ProposalIndex(max_pending=max_pending, max_seen_events=max_history)
+        self._dependency_scoped = dependency_scoped
         self._capacity = threading.BoundedSemaphore(max_pending)
         self._lock = threading.RLock()
 
@@ -290,6 +309,7 @@ class AsyncDeliberator:
                 now,
                 now + ttl_ms / 1000,
                 self._binding(observation),
+                observation,
                 future,
             )
             return request_id
@@ -299,11 +319,7 @@ class AsyncDeliberator:
             request = self._requests[request_id]
             if request.status != "pending":
                 return None
-            if (
-                current.goal_id != request.goal_id
-                or current.revision != request.revision
-                or self._binding(current) != request.binding
-            ):
+            if current.goal_id != request.goal_id:
                 request.status = "stale"
                 request.future.cancel()
                 return None
@@ -311,11 +327,31 @@ class AsyncDeliberator:
                 request.status = "expired"
                 request.future.cancel()
                 return None
+            binding_changed = self._binding(current) != request.binding
+            if binding_changed and not self._dependency_scoped:
+                request.status = "stale"
+                request.future.cancel()
+                return None
+            if binding_changed and self._dependency_scoped:
+                original_goal_revision = request.observation.state.get("goal_revision")
+                current_goal_revision = current.state.get("goal_revision")
+                if (
+                    type(original_goal_revision) is not int
+                    or type(current_goal_revision) is not int
+                    or current_goal_revision != original_goal_revision
+                ):
+                    request.status = "stale"
+                    request.future.cancel()
+                    return None
             if not request.future.done():
                 return None
             try:
                 decision = request.future.result()
                 validate_decision(current, decision)
+                if binding_changed and not self._proposal_is_current(request, current, decision):
+                    request.status = "stale"
+                    request.diagnostics["stale_reason"] = "selected_candidate_dependency_changed"
+                    return None
             except Exception as exc:  # noqa: BLE001 - provider failures are recorded at the asynchronous boundary
                 request.status = "failed"
                 request.diagnostics["error_type"] = type(exc).__name__
@@ -323,6 +359,67 @@ class AsyncDeliberator:
             request.status = "accepted"
             request.diagnostics.update(decision.diagnostics)
             return decision
+
+    def _proposal_is_current(
+        self, request: Deliberation, current: Observation, decision: Decision
+    ) -> bool:
+        """Keep a one-step plan only when its declared action dependencies match."""
+        if decision.mode != "act" or decision.candidate_id is None:
+            return False
+        original = next(
+            (candidate for candidate in request.observation.candidates if candidate.action_id == decision.candidate_id),
+            None,
+        )
+        updated = next(
+            (candidate for candidate in current.candidates if candidate.action_id == decision.candidate_id),
+            None,
+        )
+        if original is None or updated is None or original != updated:
+            return False
+        required = set(original.required_capabilities)
+        original_versions = request.observation.state.get("capability_versions")
+        current_versions = current.state.get("capability_versions")
+        if not isinstance(original_versions, dict) or not isinstance(current_versions, dict):
+            return False
+        if any(
+            type(original_versions.get(capability)) is not int
+            or type(current_versions.get(capability)) is not int
+            or original_versions[capability] != current_versions[capability]
+            for capability in required
+        ):
+            return False
+        # The candidate contract exposes versions without read/write polarity;
+        # bind them in both sets so any observed revision change invalidates it.
+        resources = dict(original.resource_versions)
+        capabilities = {name: original_versions[name] for name in required}
+        try:
+            self._proposal_index.register(
+                PendingProposal(
+                    request.request_id,
+                    resources,
+                    resources,
+                    capabilities,
+                    request.deadline_at,
+                ),
+                now=time.monotonic(),
+            )
+            observed_capabilities = {
+                name: current_versions[name] for name in required if name in current_versions
+            }
+            event_payload = json.dumps(
+                {"resources": updated.resource_versions, "capabilities": observed_capabilities},
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            event_id = request.request_id + ":" + hashlib.sha256(event_payload.encode()).hexdigest()
+            revoked = required.difference(current.capabilities)
+            result = self._proposal_index.invalidate(
+                StateChange(event_id, updated.resource_versions, observed_capabilities, frozenset(revoked)),
+                now=time.monotonic(),
+            )
+            return request.request_id not in result.invalidated
+        except (ValueError, RuntimeError):
+            return False
 
     def cancel(self, request_id: str) -> None:
         with self._lock:
@@ -365,6 +462,36 @@ class AsyncDeliberator:
                 "elapsed_ms": (time.monotonic() - r.submitted_at) * 1000,
                 "diagnostics": dict(r.diagnostics),
             }
+
+    def outcome(self, request_id: str) -> dict[str, Any]:
+        """Wait for and serialize one request for episode-cost accounting."""
+        with self._lock:
+            request = self._requests[request_id]
+            future = request.future
+        try:
+            proposal = future.result()
+        except Exception as exc:  # noqa: BLE001 - provider failures must remain in run records
+            with self._lock:
+                if request.status == "pending":
+                    request.status = "failed"
+                request.diagnostics["error_type"] = type(exc).__name__
+            return {
+                **self.status(request_id),
+                "error_type": type(exc).__name__,
+            }
+        with self._lock:
+            if request.status == "pending":
+                request.status = "completed_unaccepted"
+        return {
+            **self.status(request_id),
+            "completed_proposal": proposal.to_dict(),
+        }
+
+    def can_submit(self) -> bool:
+        """Report whether a bounded worker slot is actually reusable."""
+        with self._lock:
+            active = sum(not request.future.done() for request in self._requests.values())
+            return active < self._max_pending
 
     def close(self) -> None:
         self._pool.shutdown(wait=True, cancel_futures=True)
