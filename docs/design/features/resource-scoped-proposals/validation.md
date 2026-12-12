@@ -1,6 +1,6 @@
 # Resource-scoped proposal validation
 
-Candidate: unreleased source change on the 0.1.2 development line; release requires PR promotion, complete package gates, and a separately versioned release.
+Candidate: 0.1.3 release candidate; public distribution still requires main promotion, a version tag, Trusted Publishing, and fresh installed-wheel validation.
 
 | requirement | adversarial check | gate |
 |---|---|---|
