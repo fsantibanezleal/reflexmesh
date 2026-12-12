@@ -109,3 +109,23 @@ def test_dependency_scoped_mode_fails_closed_without_explicit_revision_map():
     finally:
         planner.release.set()
         controller.close()
+
+
+def test_cancelled_running_planner_keeps_worker_slot_reserved_until_it_finishes():
+    planner = WaitingPlanner()
+    controller = AsyncDeliberator(planner, max_pending=1, dependency_scoped=True)
+    try:
+        controller.submit("p1", make_observation(), 5000)
+        assert planner.entered.wait(2)
+        assert controller.can_submit() is False
+        controller.cancel("p1")
+        assert controller.status("p1")["status"] == "cancelled"
+        assert controller.can_submit() is False
+        planner.release.set()
+        outcome = controller.outcome("p1")
+        assert outcome["status"] == "cancelled"
+        assert outcome["completed_proposal"]["candidate_id"] == "write-A"
+        assert controller.can_submit() is True
+    finally:
+        planner.release.set()
+        controller.close()

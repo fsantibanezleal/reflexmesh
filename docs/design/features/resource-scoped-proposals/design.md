@@ -21,3 +21,7 @@ The candidate action must be identical at submission and poll time, including to
 ## Limits
 
 The primitive does not infer a plan's semantic dependency graph, undo effects, prove proposal quality, provide durable pending-plan recovery, or create hard real-time guarantees. The opt-in deliberator preserves one unchanged action across an unrelated observation update; it does not claim to preserve arbitrary multi-step plans. System-level utility requires the preregistered Neuraxis dynamic-control evaluation.
+
+## M12 integration
+
+M12 exposes `dependency_scoped_invalidation=False` as an explicit opt-in. The legacy path retains its whole-observation binding and bounded deliberation hold. The opt-in path routes requests through `AsyncDeliberator(dependency_scoped=True)`, polls without waiting, and continues the recurrent fast policy while the planner is pending. A completed action can replace that fast result only after the deliberator validates the goal revision, exact candidate, resource versions, and required capability versions. Missing or changed bindings lead to a fast-policy fallback. Proposal outcomes are collected at episode completion; broker admission remains mandatory. This integration changes runtime behavior but is not evidence of improved task success or resource use.
