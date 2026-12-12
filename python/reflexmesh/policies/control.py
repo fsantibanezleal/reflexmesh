@@ -12,6 +12,7 @@ from torch import nn
 
 from ..contracts import Decision, ModelRequiredError, Observation, validate_decision
 from ..features import FEATURE_NAMES, STATE_KEYS, feature_matrix, state_features
+from ..planners import AsyncDeliberator
 from .planning import proposal_binding
 
 
@@ -254,6 +255,7 @@ class Metacontroller(DeferralPolicy):
         surprise_threshold=0.25,
         planner_ttl_ms=10000,
         max_planner_calls=3,
+        dependency_scoped_invalidation=False,
     ):
         super().__init__(
             MetaFastPolicy(recurrent, effect_model, effect_weight, use_memory, use_effects),
@@ -262,10 +264,25 @@ class Metacontroller(DeferralPolicy):
             threshold,
         )
         self.use_deferral, self.use_invalidation = use_deferral, use_invalidation
+        if dependency_scoped_invalidation and not use_invalidation:
+            raise ValueError("dependency-scoped invalidation requires invalidation to be enabled")
+        self.dependency_scoped_invalidation = dependency_scoped_invalidation
         self.surprise_threshold, self.planner_ttl_ms = surprise_threshold, planner_ttl_ms
         self.max_planner_calls = max_planner_calls
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reflexmesh-M12")
+        self.executor = (
+            None
+            if dependency_scoped_invalidation
+            else ThreadPoolExecutor(max_workers=1, thread_name_prefix="reflexmesh-M12")
+        )
+        self.deliberator = (
+            AsyncDeliberator(planner, max_pending=1, dependency_scoped=True)
+            if dependency_scoped_invalidation and planner is not None
+            else None
+        )
         self.pending = None
+        self.pending_request = None
+        self.scoped_requests = []
+        self.request_sequence = 0
         self.jobs = []
         self.discards = []
         self.pending_fast = None
@@ -275,20 +292,31 @@ class Metacontroller(DeferralPolicy):
         try:
             for job in self.jobs:
                 job.result()
+            if self.deliberator is not None:
+                for request_id in self.scoped_requests:
+                    self.deliberator.outcome(request_id)
         finally:
             super().reset(goal_id)
             self.pending = None
+            self.pending_request = None
+            self.scoped_requests = []
             self.jobs = []
             self.discards = []
             self.pending_fast = None
 
     def close(self):
-        self.executor.shutdown(wait=True, cancel_futures=True)
+        if self.executor is not None:
+            self.executor.shutdown(wait=True, cancel_futures=True)
+        if self.deliberator is not None:
+            self.deliberator.close()
 
     def finish_episode(self):
+        completed = [job.result().to_dict() for job in self.jobs]
+        if self.deliberator is not None:
+            completed.extend(self.deliberator.outcome(request_id) for request_id in self.scoped_requests)
         return {
-            "planner_calls": len(self.jobs),
-            "completed_proposals": [job.result().to_dict() for job in self.jobs],
+            "planner_calls": len(self.jobs) + len(self.scoped_requests),
+            "completed_proposals": completed,
             "discarded": self.discards,
             "background_work_accounted": True,
         }
@@ -354,6 +382,59 @@ class Metacontroller(DeferralPolicy):
             },
         )
 
+    def _poll_dependency_scoped(self, observation, diagnostics):
+        """Poll M12's opt-in selective-repair path without blocking the fast policy."""
+        request_id = self.pending_request
+        if request_id is None:
+            return None
+        proposal = self.deliberator.poll(request_id, observation)
+        status = self.deliberator.status(request_id)
+        if status["status"] == "pending":
+            return None
+        self.pending_request = None
+        if status["status"] != "accepted" or proposal is None:
+            self.discards.append(
+                {"reason": status["status"], "request_id": request_id, **status["diagnostics"]}
+            )
+            return None
+        self.fast.expected = None
+        if self.fast.use_effects and proposal.candidate_id is not None:
+            predictions = self.fast.effect_model.consequences(observation)
+            selected = next(
+                i
+                for i, candidate in enumerate(observation.admissible)
+                if candidate.action_id == proposal.candidate_id
+            )
+            self.fast.expected = predictions[selected, :-2]
+            diagnostics = {
+                **diagnostics,
+                "effect_predicted": dict(
+                    zip(STATE_KEYS, map(float, self.fast.expected), strict=True)
+                ),
+            }
+        return replace(
+            proposal,
+            policy_id=self.policy_id,
+            diagnostics={
+                **proposal.diagnostics,
+                **diagnostics,
+                "planner_applied": True,
+                "planner_pending": False,
+                "invalidation_mode": "dependency_scoped",
+            },
+        )
+
+    def _cancel_pending(self, reason):
+        if self.pending is not None:
+            self.discards.append({"reason": reason, "origin": self.origin})
+            self.pending = None
+        if self.pending_request is not None:
+            request_id = self.pending_request
+            self.deliberator.cancel(request_id)
+            self.discards.append({"reason": reason, "request_id": request_id})
+            self.pending_request = None
+        self.fast.expected = None
+
     def predict(self, observation):
         # These are observation prerequisites, not policy preferences. An urgent
         # cancellation cannot act on a stale event, an unacknowledged duplicate,
@@ -370,10 +451,7 @@ class Metacontroller(DeferralPolicy):
                 (c for c in observation.admissible if c.arguments.get("operation") == operation),
                 None,
             )
-            if self.pending is not None:
-                self.discards.append({"reason": "urgent_precondition", "origin": self.origin})
-                self.pending = None
-            self.fast.expected = None
+            self._cancel_pending("urgent_precondition")
             if candidate is None:
                 return Decision(
                     self.policy_id, None, "stop", reason="required_precondition_unavailable"
@@ -391,15 +469,18 @@ class Metacontroller(DeferralPolicy):
             (c for c in observation.admissible if c.arguments.get("operation") == "cancel"), None
         )
         if urgent and observation.state.get("cancel_requested"):
-            if self.pending is not None:
-                self.discards.append({"reason": "urgent_cancellation", "origin": self.origin})
-                self.pending = None
-            self.fast.expected = None
+            self._cancel_pending("urgent_cancellation")
             return Decision(
                 self.policy_id, urgent.action_id, reason="urgent_cancellation_during_deliberation"
             )
         if self.pending is not None:
             decision = self._poll(observation, {**self.pending_diagnostics, "delegated": False})
+            if decision is not None:
+                return decision
+        if self.pending_request is not None:
+            decision = self._poll_dependency_scoped(
+                observation, {**self.pending_diagnostics, "delegated": False}
+            )
             if decision is not None:
                 return decision
         fast = self.fast.predict(observation)
@@ -428,29 +509,31 @@ class Metacontroller(DeferralPolicy):
             "expected_incremental_utility": gain,
             "threshold": self.threshold,
             "delegated": False,
-            "planner_calls": len(self.jobs),
+            "planner_calls": len(self.jobs) + len(self.scoped_requests),
             "ablations": {
                 "memory": self.fast.use_memory,
                 "effects": self.fast.use_effects,
                 "deferral": self.use_deferral,
                 "invalidation": self.use_invalidation,
+                "dependency_scoped_invalidation": self.dependency_scoped_invalidation,
             },
         }
+        if self.use_deferral and request and self.planner is None:
+            raise ModelRequiredError("metacontroller requested unavailable planner")
         if (
             self.use_deferral
             and request
-            and len(self.jobs) < self.max_planner_calls
+            and len(self.jobs) + len(self.scoped_requests) < self.max_planner_calls
+            and self.pending_request is None
+            and (
+                not self.dependency_scoped_invalidation
+                or (
+                    self.deliberator.can_submit()
+                    and min(self.planner_ttl_ms, observation.deadline_remaining_ms) > 0
+                )
+            )
             and observation.budget_remaining > 0.1
         ):
-            if self.planner is None:
-                raise ModelRequiredError("metacontroller requested unavailable planner")
-            self.origin = self._binding(observation)
-            self.expires = (
-                time.monotonic()
-                + min(self.planner_ttl_ms, observation.deadline_remaining_ms) / 1000
-            )
-            self.pending = self.executor.submit(self.planner.plan, observation)
-            self.jobs.append(self.pending)
             self.pending_fast = fast
             diagnostics.update(
                 delegated=True,
@@ -462,6 +545,34 @@ class Metacontroller(DeferralPolicy):
                 planner_model=self.planner.model_id,
             )
             self.pending_diagnostics = diagnostics
+            if self.dependency_scoped_invalidation:
+                self.request_sequence += 1
+                request_id = f"{observation.goal_id}:{self.request_sequence}"
+                self.deliberator.submit(
+                    request_id,
+                    observation,
+                    min(self.planner_ttl_ms, observation.deadline_remaining_ms),
+                )
+                self.pending_request = request_id
+                self.scoped_requests.append(request_id)
+                diagnostics["invalidation_mode"] = "dependency_scoped"
+                self.pending_diagnostics = diagnostics
+                decision = self._poll_dependency_scoped(observation, diagnostics)
+                if decision is not None:
+                    return decision
+                return replace(
+                    fast,
+                    policy_id=self.policy_id,
+                    reason="nonblocking_dependency_scoped_deliberation",
+                    diagnostics={**diagnostics, "planner_pending": True},
+                )
+            self.origin = self._binding(observation)
+            self.expires = (
+                time.monotonic()
+                + min(self.planner_ttl_ms, observation.deadline_remaining_ms) / 1000
+            )
+            self.pending = self.executor.submit(self.planner.plan, observation)
+            self.jobs.append(self.pending)
             return self._poll(observation, diagnostics)
         return replace(
             fast,

@@ -267,6 +267,7 @@ class AsyncDeliberator:
         self.planner = planner
         if max_history < max_pending:
             raise ValueError("max_history must cover pending capacity")
+        self._max_pending = max_pending
         self._max_history = max_history
         self._pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=max_pending, thread_name_prefix="reflexmesh-planner"
@@ -461,6 +462,36 @@ class AsyncDeliberator:
                 "elapsed_ms": (time.monotonic() - r.submitted_at) * 1000,
                 "diagnostics": dict(r.diagnostics),
             }
+
+    def outcome(self, request_id: str) -> dict[str, Any]:
+        """Wait for and serialize one request for episode-cost accounting."""
+        with self._lock:
+            request = self._requests[request_id]
+            future = request.future
+        try:
+            proposal = future.result()
+        except Exception as exc:  # noqa: BLE001 - provider failures must remain in run records
+            with self._lock:
+                if request.status == "pending":
+                    request.status = "failed"
+                request.diagnostics["error_type"] = type(exc).__name__
+            return {
+                **self.status(request_id),
+                "error_type": type(exc).__name__,
+            }
+        with self._lock:
+            if request.status == "pending":
+                request.status = "completed_unaccepted"
+        return {
+            **self.status(request_id),
+            "completed_proposal": proposal.to_dict(),
+        }
+
+    def can_submit(self) -> bool:
+        """Report whether a bounded worker slot is actually reusable."""
+        with self._lock:
+            active = sum(not request.future.done() for request in self._requests.values())
+            return active < self._max_pending
 
     def close(self) -> None:
         self._pool.shutdown(wait=True, cancel_futures=True)

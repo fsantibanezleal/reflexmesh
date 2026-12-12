@@ -2,6 +2,7 @@ import time
 from concurrent.futures import Future
 from dataclasses import replace
 from types import SimpleNamespace
+import threading
 
 import numpy as np
 import pytest
@@ -30,6 +31,19 @@ class SlowPlanner:
     def plan(self, obs):
         self.calls += 1
         time.sleep(self.delay)
+        return GuardedFSMPolicy().predict(obs)
+
+
+class GatedPlanner:
+    model_id = "unit-test-gated-planner"
+
+    def __init__(self):
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def plan(self, obs):
+        self.entered.set()
+        assert self.release.wait(5)
         return GuardedFSMPolicy().predict(obs)
 
 
@@ -108,6 +122,113 @@ def test_same_id_revision_changed_arguments_invalidate_pending_proposal():
             policy.predict(changed)
             assert policy.discards[0]["reason"] == "binding_changed"
     finally:
+        policy.close()
+
+
+def versioned_observation(environment, **extra_state):
+    observation = environment.observe()
+    return replace(
+        observation,
+        state={
+            **observation.state,
+            "goal_revision": 1,
+            "capability_versions": {name: 1 for name in observation.capabilities},
+            **extra_state,
+        },
+    )
+
+
+def test_dependency_scoped_m12_keeps_fast_path_nonblocking_and_applies_unaffected_proposal():
+    planner = GatedPlanner()
+    policy = controller(planner, dependency_scoped_invalidation=True)
+    try:
+        with SoftwareEnvironment(CaseSpec("C01", "nominal", 41021)) as environment:
+            original = versioned_observation(environment)
+            first = policy.predict(original)
+            assert first.mode == "act" and first.diagnostics["planner_pending"]
+            assert planner.entered.wait(2)
+
+            unrelated = replace(
+                original,
+                event_id="unrelated-resource-event",
+                revision=original.revision + 1,
+                state={**original.state, "unrelated_resource_revision": 2},
+            )
+            while_deciding = policy.predict(unrelated)
+            assert while_deciding.mode == "act"
+            assert not while_deciding.diagnostics.get("deliberation_hold", False)
+            assert policy.deliberator.status(policy.pending_request)["status"] == "pending"
+
+            planner.release.set()
+            deadline = time.monotonic() + 2
+            applied = None
+            while time.monotonic() < deadline:
+                applied = policy.predict(unrelated)
+                if applied.diagnostics.get("planner_applied"):
+                    break
+                time.sleep(0.001)
+            assert applied is not None and applied.diagnostics["planner_applied"]
+            assert applied.diagnostics["invalidation_mode"] == "dependency_scoped"
+        result = policy.finish_episode()
+        assert result["planner_calls"] == 1
+        assert result["completed_proposals"][0]["status"] == "accepted"
+    finally:
+        planner.release.set()
+        policy.close()
+
+
+@pytest.mark.parametrize("change", ["resource", "capability", "goal"])
+def test_dependency_scoped_m12_discards_proposal_after_relevant_change(change):
+    planner = GatedPlanner()
+    policy = controller(planner, dependency_scoped_invalidation=True, max_planner_calls=1)
+    try:
+        with SoftwareEnvironment(CaseSpec("C01", "nominal", 41022)) as environment:
+            original = versioned_observation(environment)
+            assert policy.predict(original).diagnostics["planner_pending"]
+            assert planner.entered.wait(2)
+            planner.release.set()
+            next_observation = versioned_observation(environment, unrelated_resource_revision=2)
+            if change == "resource":
+                selected = GuardedFSMPolicy().predict(original).candidate_id
+                target = next(
+                    candidate
+                    for candidate in next_observation.candidates
+                    if candidate.action_id == selected
+                )
+                changed = replace(
+                    target,
+                    resource_versions={key: value + 1 for key, value in target.resource_versions.items()},
+                )
+                next_observation = replace(
+                    next_observation,
+                    candidates=tuple(
+                        changed if candidate.action_id == selected else candidate
+                        for candidate in next_observation.candidates
+                    ),
+                )
+            elif change == "capability":
+                versions = dict(next_observation.state["capability_versions"])
+                versions[next_observation.capabilities[0]] += 1
+                next_observation = replace(
+                    next_observation,
+                    state={**next_observation.state, "capability_versions": versions},
+                )
+            else:
+                next_observation = replace(
+                    next_observation,
+                    state={**next_observation.state, "goal_revision": 2},
+                )
+
+            deadline = time.monotonic() + 2
+            decision = None
+            while time.monotonic() < deadline and policy.pending_request is not None:
+                decision = policy.predict(next_observation)
+                time.sleep(0.001)
+            assert decision is not None
+            assert not decision.diagnostics.get("planner_applied", False)
+            assert policy.discards[-1]["reason"] == "stale"
+    finally:
+        planner.release.set()
         policy.close()
     policy = controller(SlowPlanner(0.3), max_planner_calls=1)
     try:
