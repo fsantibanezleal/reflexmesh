@@ -140,11 +140,13 @@ Gate: tests/test_learning_metacontrol.py::test_dependency_scoped_m12_discards_pr
 R-022 WHEN an M13 training artifact is fitted, THE fitter SHALL accept only rows from the declared training families and bind data, split, family and source revision provenance.
 Gate: tests/test_volatility.py::test_training_artifact_enforces_family_split_and_binds_provenance
 R-023 WHEN M13 predicts event risk, THE model SHALL account for observed exposure and the explicit positive action horizon under its declared posterior model.
-Gate: tests/test_volatility.py::test_prediction_is_duration_and_horizon_conditioned and tests/test_volatility.py::test_gamma_poisson_posterior_predictive_matches_closed_form
-R-024 WHEN M13 receives an unknown or under-supported context or lacks configured action cost/horizon inputs, THE controller SHALL fail closed without requesting deliberation.
-Gate: tests/test_volatility.py::test_unknown_and_under_supported_contexts_fail_closed and tests/test_learning_metacontrol.py::test_m13_fails_closed_when_action_context_has_no_configured_horizon
-R-025 WHEN an episode ends, THE M13 runtime SHALL clear episode-local observations while retaining the validated training artifact.
-Gate: tests/test_volatility.py::test_episode_adaptation_is_timed_and_reset_preserves_fitted_artifact and tests/test_learning_metacontrol.py::test_m13_candidate_uses_train_derived_context_and_keeps_it_across_episode_reset
+Gate: tests/test_volatility.py::test_prediction_is_duration_and_horizon_conditioned
+R-024 WHEN M13 receives an unknown or under-supported context, THE controller SHALL fail closed without requesting deliberation.
+Gate: tests/test_volatility.py::test_unknown_and_under_supported_contexts_fail_closed
+R-025 WHEN M13 lacks configured action context or horizon inputs, THE controller SHALL fail closed without requesting deliberation.
+Gate: tests/test_learning_metacontrol.py::test_m13_fails_closed_when_action_context_has_no_configured_horizon
+R-026 WHEN an episode ends, THE M13 runtime SHALL clear episode-local observations while retaining the validated training artifact.
+Gate: tests/test_volatility.py::test_episode_adaptation_is_timed_and_reset_preserves_fitted_artifact
 ```
 
 Feature requirements, design and convergence are in [features](features/). The evidence report is [corrected evaluation](../evaluation/corrected-results.md).
