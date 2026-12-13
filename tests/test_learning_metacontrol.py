@@ -7,8 +7,73 @@ import threading
 import numpy as np
 import pytest
 from reflexmesh.environments import CaseSpec, SoftwareEnvironment
-from reflexmesh.policies.control import LookaheadPolicy, Metacontroller, TransitionNetwork
+from reflexmesh.policies.control import (
+    LookaheadPolicy,
+    Metacontroller,
+    TransitionNetwork,
+    VolatilityMetacontroller,
+)
 from reflexmesh.policies.rules import GuardedFSMPolicy
+from reflexmesh.learning.hazard import fit_hazard_artifact
+
+
+def fitted_hazard_model():
+    operations = {
+        "refresh",
+        "ack_event",
+        "wait_dependency",
+        "move",
+        "index",
+        "inspect",
+        "validate",
+        "quarantine",
+        "accept",
+        "run_test",
+        "repair_config",
+        "report",
+        "http_get",
+        "backoff",
+        "http_post",
+        "http_status",
+        "finish",
+        "cancel",
+        "wait",
+        "restart",
+        "collect",
+        "cleanup",
+        "write",
+        "extract",
+        "transform",
+        "rebase",
+        "cas_write",
+        "spawn",
+        "reject",
+        "invoke",
+        "reorder",
+        "reconcile",
+    }
+    records = [
+        {
+            "family_id": family,
+            "episode_id": f"{family}-{operation}-{index}",
+            "context": f"sandbox.{operation}::{operation}",
+            "duration_ms": 1000.0,
+            "event_count": 100,
+        }
+        for family in ("train-family-a", "train-family-b", "train-family-c")
+        for operation in operations
+        for index in range(20)
+    ]
+    return fit_hazard_artifact(
+        records,
+        {
+            "training_families": ["train-family-a", "train-family-b", "train-family-c"],
+            "validation_families": ["validation-family"],
+            "test_families": ["test-family"],
+            "source_revision": "a" * 40,
+        },
+        minimum_training_exposures=20,
+    )
 
 
 class Benefit:
@@ -197,7 +262,9 @@ def test_dependency_scoped_m12_discards_proposal_after_relevant_change(change):
                 )
                 changed = replace(
                     target,
-                    resource_versions={key: value + 1 for key, value in target.resource_versions.items()},
+                    resource_versions={
+                        key: value + 1 for key, value in target.resource_versions.items()
+                    },
                 )
                 next_observation = replace(
                     next_observation,
@@ -237,6 +304,73 @@ def test_dependency_scoped_m12_discards_proposal_after_relevant_change(change):
             env.step("a-refresh")
             policy.predict(env.observe())
             assert policy.discards[0]["reason"] == "binding_changed"
+    finally:
+        policy.close()
+
+
+def test_m13_candidate_uses_train_derived_context_and_keeps_it_across_episode_reset():
+    planner = GatedPlanner()
+    policy = VolatilityMetacontroller(
+        GuardedFSMPolicy(),
+        LookaheadPolicy(TransitionNetwork()),
+        planner,
+        hazard_model=fitted_hazard_model(),
+        horizon_ms=1000.0,
+        stale_loss=100.0,
+        computation_cost=0.2,
+        delay_cost=0.1,
+        use_effects=False,
+        max_planner_calls=1,
+    )
+    try:
+        with SoftwareEnvironment(CaseSpec("C01", "nominal", 41031)) as environment:
+            original = versioned_observation(environment)
+            original = replace(
+                original,
+                candidates=tuple(
+                    replace(candidate, resource_versions={"private/resource-A": 1})
+                    for candidate in original.candidates
+                ),
+            )
+            first = policy.predict(original)
+            assert first.diagnostics["volatility_gate"]["context_supported"]
+            assert first.diagnostics["delegated"]
+            assert planner.entered.wait(2)
+            snapshot = policy.volatility_hazard.snapshot()
+            assert snapshot["contexts"]
+            assert snapshot["episode_events"] == {}
+            policy.reset("next-episode")
+            assert policy.volatility_hazard.snapshot()["contexts"] == snapshot["contexts"]
+            assert policy.volatility_hazard.snapshot()["episode_events"] == {}
+    finally:
+        planner.release.set()
+        policy.close()
+
+
+def test_m13_fails_closed_when_action_context_has_no_configured_horizon():
+    planner = SlowPlanner(0.0)
+    policy = VolatilityMetacontroller(
+        GuardedFSMPolicy(),
+        LookaheadPolicy(TransitionNetwork()),
+        planner,
+        hazard_model=fitted_hazard_model(),
+        horizon_ms={"unrelated.tool::operation": 1000.0},
+        stale_loss=100.0,
+        computation_cost=0.2,
+        delay_cost=0.1,
+        use_effects=False,
+    )
+    try:
+        with SoftwareEnvironment(CaseSpec("C01", "nominal", 41032)) as environment:
+            observation = versioned_observation(environment)
+            decision = policy.predict(observation)
+            assert decision.diagnostics["volatility_gate"] is None
+            assert (
+                decision.diagnostics["volatility_fallback_reason"]
+                == "missing_action_context_or_horizon_or_cost"
+            )
+            assert not decision.diagnostics["delegated"]
+            assert planner.calls == 0
     finally:
         policy.close()
 

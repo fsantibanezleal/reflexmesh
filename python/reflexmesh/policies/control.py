@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import time
+import math
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import replace
@@ -14,6 +16,7 @@ from ..contracts import Decision, ModelRequiredError, Observation, validate_deci
 from ..features import FEATURE_NAMES, STATE_KEYS, feature_matrix, state_features
 from ..planners import AsyncDeliberator
 from .planning import proposal_binding
+from .volatility import RevisionHazardModel
 
 
 class TransitionNetwork(nn.Module):
@@ -256,6 +259,11 @@ class Metacontroller(DeferralPolicy):
         planner_ttl_ms=10000,
         max_planner_calls=3,
         dependency_scoped_invalidation=False,
+        volatility_hazard=None,
+        stale_loss=None,
+        computation_cost=None,
+        delay_cost=None,
+        volatility_confidence=0.95,
     ):
         super().__init__(
             MetaFastPolicy(recurrent, effect_model, effect_weight, use_memory, use_effects),
@@ -269,6 +277,11 @@ class Metacontroller(DeferralPolicy):
         self.dependency_scoped_invalidation = dependency_scoped_invalidation
         self.surprise_threshold, self.planner_ttl_ms = surprise_threshold, planner_ttl_ms
         self.max_planner_calls = max_planner_calls
+        self.volatility_hazard = volatility_hazard
+        self.stale_loss = stale_loss
+        self.computation_cost = computation_cost
+        self.delay_cost = delay_cost
+        self.volatility_confidence = volatility_confidence
         self.executor = (
             None
             if dependency_scoped_invalidation
@@ -313,7 +326,9 @@ class Metacontroller(DeferralPolicy):
     def finish_episode(self):
         completed = [job.result().to_dict() for job in self.jobs]
         if self.deliberator is not None:
-            completed.extend(self.deliberator.outcome(request_id) for request_id in self.scoped_requests)
+            completed.extend(
+                self.deliberator.outcome(request_id) for request_id in self.scoped_requests
+            )
         return {
             "planner_calls": len(self.jobs) + len(self.scoped_requests),
             "completed_proposals": completed,
@@ -502,7 +517,32 @@ class Metacontroller(DeferralPolicy):
         # Explicit epistemic insufficiency is a separate conservative request,
         # not claimed to be the fitted value-of-computation optimum.
         insufficient = bool(observation.state.get("uncertain"))
-        request = (benefit > self.threshold and gain > 0) or surprising or insufficient
+        volatility_decision = None
+        if self.volatility_hazard is None:
+            request = (benefit > self.threshold and gain > 0) or surprising or insufficient
+        else:
+            selected = observation.candidate(fast.candidate_id) if fast.candidate_id else None
+            context = self._action_context(selected) if selected is not None else None
+            horizon = self._configured_value(self.horizon_ms, context, None, None)
+            stale_loss = self._configured_value(self.stale_loss, context, None, None)
+            computation_cost = self._configured_value(self.computation_cost, context, None, None)
+            delay_cost = self._configured_value(self.delay_cost, context, None, None)
+            if context is None or any(
+                value is None for value in (horizon, stale_loss, computation_cost, delay_cost)
+            ):
+                volatility_decision = None
+                request = False
+                fallback_reason = "missing_action_context_or_horizon_or_cost"
+            else:
+                volatility_decision = self.volatility_hazard.decide(
+                    context,
+                    horizon_ms=horizon,
+                    stale_loss=stale_loss,
+                    computation_cost=computation_cost,
+                    delay_cost=delay_cost,
+                )
+                request = volatility_decision.should_deliberate
+                fallback_reason = volatility_decision.fallback_reason
         diagnostics = {
             **fast.diagnostics,
             "benefit_probability": benefit,
@@ -510,6 +550,21 @@ class Metacontroller(DeferralPolicy):
             "threshold": self.threshold,
             "delegated": False,
             "planner_calls": len(self.jobs) + len(self.scoped_requests),
+            "volatility_gate": None
+            if volatility_decision is None
+            else {
+                "event_probability": volatility_decision.event_probability,
+                "expected_avoided_loss": volatility_decision.expected_avoided_loss,
+                "computation_cost": volatility_decision.computation_cost,
+                "delay_cost": volatility_decision.delay_cost,
+                "context_supported": volatility_decision.context_supported,
+                "training_exposures": volatility_decision.training_exposures,
+                "horizon_ms": volatility_decision.horizon_ms,
+                "fallback_reason": volatility_decision.fallback_reason,
+            },
+            "volatility_fallback_reason": (
+                fallback_reason if self.volatility_hazard is not None else None
+            ),
             "ablations": {
                 "memory": self.fast.use_memory,
                 "effects": self.fast.use_effects,
@@ -537,7 +592,9 @@ class Metacontroller(DeferralPolicy):
             self.pending_fast = fast
             diagnostics.update(
                 delegated=True,
-                delegation_trigger="insufficient_evidence"
+                delegation_trigger="resource_volatility_value"
+                if volatility_decision is not None
+                else "insufficient_evidence"
                 if insufficient
                 else "surprise"
                 if surprising
@@ -580,3 +637,110 @@ class Metacontroller(DeferralPolicy):
             reason="persistent_outcome_aware_metacontrol",
             diagnostics=diagnostics,
         )
+
+
+class VolatilityMetacontroller(Metacontroller):
+    """M13 candidate: resource-event hazard controls anticipatory delegation.
+
+    The estimate is scoped to the prior action's explicit resource frontier.
+    Missing versions are not treated as unchanged, and every eventual effect
+    still passes through the native authority and proposal validation paths.
+    """
+
+    policy_id = "M13"
+
+    def __init__(
+        self,
+        recurrent,
+        effect_model,
+        planner,
+        *,
+        hazard_model: RevisionHazardModel,
+        stale_loss: float | Mapping[str, float],
+        computation_cost: float | Mapping[str, float],
+        delay_cost: float | Mapping[str, float],
+        horizon_ms: float | Mapping[str, float],
+        **options,
+    ):
+        if not isinstance(hazard_model, RevisionHazardModel):
+            raise ValueError("M13 requires a validated, train-derived hazard model")
+        hazard_model.require_training_provenance()
+        self._validate_cost_config(stale_loss, "stale_loss", allow_zero=True)
+        self._validate_cost_config(computation_cost, "computation_cost", allow_zero=True)
+        self._validate_cost_config(delay_cost, "delay_cost", allow_zero=True)
+        self._validate_cost_config(horizon_ms, "horizon_ms", allow_zero=False)
+        self.horizon_ms = horizon_ms
+        options.pop("use_deferral", None)
+        options.pop("dependency_scoped_invalidation", None)
+        super().__init__(
+            recurrent,
+            effect_model,
+            _NoBenefitModel(),
+            planner,
+            threshold=1.1,
+            use_deferral=True,
+            use_invalidation=True,
+            dependency_scoped_invalidation=True,
+            volatility_hazard=hazard_model,
+            stale_loss=stale_loss,
+            computation_cost=computation_cost,
+            delay_cost=delay_cost,
+            **options,
+        )
+
+    def reset(self, goal_id=None):
+        super().reset(goal_id)
+        self.volatility_hazard.reset_episode()
+
+    def predict(self, observation):
+        return super().predict(observation)
+
+    @staticmethod
+    def _action_context(candidate):
+        operation = candidate.arguments.get("operation")
+        if not isinstance(operation, str) or not operation:
+            return None
+        return f"{candidate.tool}::{operation}"
+
+    @staticmethod
+    def _configured_value(config, context, candidate, feature_name):
+        if isinstance(config, Mapping):
+            return config.get(context) if context is not None else None
+        if config is not None:
+            return config
+        if candidate is not None and feature_name is not None:
+            return candidate.features.get(feature_name)
+        return None
+
+    @staticmethod
+    def _validate_cost_config(config, name, *, allow_zero):
+        if isinstance(config, Mapping) and any(
+            not isinstance(key, str) or not key for key in config
+        ):
+            raise ValueError(f"{name} configuration keys must be nonempty context strings")
+        values = config.values() if isinstance(config, Mapping) else (config,)
+        values = tuple(values)
+        if isinstance(config, Mapping) and not values:
+            raise ValueError(f"{name} configuration must not be empty")
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+            or (not allow_zero and value == 0)
+            for value in values
+        ):
+            qualifier = "nonnegative" if allow_zero else "positive"
+            raise ValueError(f"{name} values must be finite and {qualifier}")
+
+
+class _NoBenefitModel:
+    """Disable M11's signal when M13 replaces it with the hazard-value rule."""
+
+    classes_ = np.asarray([0, 1])
+
+    def predict_proba(self, values):
+        return np.tile([1.0, 0.0], (len(values), 1))
+
+    def predict_gain(self, values):
+        return np.full(len(values), -1.0)
