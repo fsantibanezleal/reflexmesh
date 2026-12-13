@@ -43,7 +43,7 @@ METHODS = {
 }
 
 CANDIDATES = {
-    "M13": "Volatility-conditioned anticipatory control candidate",
+    "M13": "Duration-aware anticipatory control candidate",
 }
 
 __all__ = [
