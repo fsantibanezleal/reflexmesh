@@ -11,6 +11,8 @@ _MODULES = {
     "LookaheadPolicy": "control",
     "Metacontroller": "control",
     "RecurrentPolicy": "recurrent",
+    "RevisionHazardModel": "volatility",
+    "VolatilityDecision": "volatility",
     "BehaviorTreePolicy": "rules",
     "GuardedFSMPolicy": "rules",
 }
@@ -51,4 +53,6 @@ __all__ = [
     "LookaheadPolicy",
     "Metacontroller",
     "RecurrentPolicy",
+    "RevisionHazardModel",
+    "VolatilityDecision",
 ]
