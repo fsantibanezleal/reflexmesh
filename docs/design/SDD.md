@@ -1,5 +1,5 @@
 # Reflexmesh software design
-Date: 2026-12-13. Current package release: 0.1.3. Candidate work remains unaccepted until issue #41's matched validation gates pass.
+Date: 2026-12-13. Published package: 0.1.3. Candidate release: 0.1.4, tracked by issue #45. M13 remains unaccepted until issue #41's calibration and matched-evaluation gates pass.
 
 ## Review and migration record
 This document consolidates the research-backed architecture and implementation authorized on September 20. ADR-0075 was adopted on September 22, after that implementation and experiment had started. This is an explicit migration, not a retroactive claim that this document was reviewed before development. The user's September 23 instruction authorizes completing the existing scope. New scope requires its own design.

@@ -1,6 +1,6 @@
 # Resource-scoped proposal validation
 
-Candidate: 0.1.3 release candidate; public distribution still requires main promotion, a version tag, Trusted Publishing, and fresh installed-wheel validation.
+The 0.1.3 package is published. The M13 implementation is being prepared for 0.1.4 under issue #45; its package release does not satisfy issue #41's calibration, independent-review, or matched-efficacy gates.
 
 | requirement | adversarial check | gate |
 |---|---|---|

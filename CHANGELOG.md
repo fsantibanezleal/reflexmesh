@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.01.004 - 2026-12-13
+
+### Added
+
+- Publicly expose duration-aware M13 hazard estimation with a provenance-bound fitter and explicit horizon/cost inputs. M13 remains opt-in; this release contains no calibrated effectiveness or superiority claim.
+
 ## 0.01.003 - 2026-12-12
 
 ### Added
