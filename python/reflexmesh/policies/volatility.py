@@ -8,6 +8,7 @@ effect authority. The native broker remains responsible for final admission.
 from __future__ import annotations
 
 import math
+import hashlib
 from dataclasses import dataclass
 from statistics import NormalDist
 from typing import Iterable, Mapping
@@ -74,7 +75,9 @@ class RevisionHazardModel:
             self._windows[group] = self._windows.get(group, 0) + 1
             self._changes[group] = self._changes.get(group, 0) + int(group in changed)
 
-    def upper_probability(self, groups: Iterable[str], *, confidence: float = 0.95) -> tuple[float, tuple[str, ...]]:
+    def upper_probability(
+        self, groups: Iterable[str], *, confidence: float = 0.95
+    ) -> tuple[float, tuple[str, ...]]:
         """Return a simultaneous upper confidence bound for any group changing.
 
         The Wilson score interval remains defined with zero observed changes;
@@ -82,6 +85,11 @@ class RevisionHazardModel:
         substitute a zero-cost assumption for unsupported loss/cost inputs.
         """
         selected = self._groups(groups, "groups")
+        return self._upper_probability_hashed(selected, confidence=confidence)
+
+    def _upper_probability_hashed(
+        self, selected: set[str], *, confidence: float
+    ) -> tuple[float, tuple[str, ...]]:
         if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
             raise ValueError("confidence must be a finite number between 0 and 1")
         if not math.isfinite(confidence) or not 0.5 < confidence < 1.0:
@@ -128,10 +136,11 @@ class RevisionHazardModel:
         ):
             raise ValueError("loss and costs must be finite, nonnegative numbers")
         selected = self._groups(groups, "groups")
-        probability, unsupported = self.upper_probability(selected, confidence=confidence)
+        probability, unsupported = self._upper_probability_hashed(selected, confidence=confidence)
         avoided = probability * float(stale_loss)
         return VolatilityDecision(
-            should_deliberate=bool(selected) and avoided > float(computation_cost) + float(delay_cost),
+            should_deliberate=bool(selected)
+            and avoided > float(computation_cost) + float(delay_cost),
             stale_probability_upper=probability,
             expected_avoided_loss=avoided,
             computation_cost=float(computation_cost),
@@ -168,7 +177,8 @@ class RevisionHazardModel:
             successes = changes[group]
             if (
                 not isinstance(group, str)
-                or not group
+                or len(group) != 64
+                or any(character not in "0123456789abcdef" for character in group)
                 or type(trials) is not int
                 or trials < 0
                 or type(successes) is not int
@@ -190,4 +200,4 @@ class RevisionHazardModel:
             raise ValueError(f"{name} must be an iterable of nonempty strings") from error
         if any(not isinstance(group, str) or not group for group in groups):
             raise ValueError(f"{name} must contain only nonempty strings")
-        return groups
+        return {hashlib.sha256(group.encode("utf-8")).hexdigest() for group in groups}

@@ -10,6 +10,7 @@ _MODULES = {
     "DeferralPolicy": "control",
     "LookaheadPolicy": "control",
     "Metacontroller": "control",
+    "VolatilityMetacontroller": "control",
     "RecurrentPolicy": "recurrent",
     "RevisionHazardModel": "volatility",
     "VolatilityDecision": "volatility",
@@ -41,8 +42,13 @@ METHODS = {
     "M12": "Persistent outcome-aware metacontroller",
 }
 
+CANDIDATES = {
+    "M13": "Volatility-conditioned anticipatory control candidate",
+}
+
 __all__ = [
     "METHODS",
+    "CANDIDATES",
     "AsyncPlannerPolicy",
     "BehaviorTreePolicy",
     "CandidateScorer",
@@ -52,6 +58,7 @@ __all__ = [
     "LinUCBPolicy",
     "LookaheadPolicy",
     "Metacontroller",
+    "VolatilityMetacontroller",
     "RecurrentPolicy",
     "RevisionHazardModel",
     "VolatilityDecision",

@@ -20,3 +20,6 @@ These cards describe the executable implementations, not benchmark conclusions. 
 All methods receive a causal observation and registered candidates. Authority comes from the executor, including capabilities, revisions, leases and cancellation. No method's confidence, utility, mask or natural-language explanation authorizes an effect. [Scientific overview](scientific-methods.md) describes the common feature schema and experimental utility. The separate [workspace workflow controller](../workspace-workflows.md) is a verified dependency FSM; it is not an arbitrary-task deployment of these learned policies.
 
 The terms fast and deliberative identify computational roles. They do not classify every LLM computation as psychological System 2, every small policy as biological System 1, or this integration as AGI. Papers motivate mechanisms; package source establishes what was actually implemented.
+# Candidate research
+
+`13-volatility-conditioned-control.md` documents the current falsifiable M13 candidate. It is opt-in, not included in the validated method matrix, and has no efficacy or novelty claim until its matched evaluation passes.
