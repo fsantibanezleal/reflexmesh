@@ -35,7 +35,7 @@ def make_policy(method_id, checkpoint_dir, planner=None, **options):
         from .policies.planning import AsyncPlannerPolicy, DirectPlannerPolicy
 
         return DirectPlannerPolicy(planner) if method_id == "M09" else AsyncPlannerPolicy(planner)
-    if method_id not in {"M05", "M07", "M08", "M11", "M12"}:
+    if method_id not in {"M05", "M07", "M08", "M11", "M12", "M13"}:
         raise ValueError(f"unknown method {method_id}")
     import torch
 
@@ -52,9 +52,27 @@ def make_policy(method_id, checkpoint_dir, planner=None, **options):
         from .policies.control import LookaheadPolicy
 
         return LookaheadPolicy.load(directory)
-    import joblib
-
     from .policies.control import DeferralPolicy, LookaheadPolicy, Metacontroller
+
+    if method_id == "M13":
+        from .policies.control import VolatilityMetacontroller
+
+        required = ("stale_loss", "computation_cost", "delay_cost")
+        missing = [name for name in required if name not in options]
+        if missing:
+            raise ModelRequiredError(
+                "M13 requires train-derived, measured gate values: " + ", ".join(missing)
+            )
+        from .policies.recurrent import RecurrentPolicy
+
+        return VolatilityMetacontroller(
+            RecurrentPolicy.load(directory),
+            LookaheadPolicy.load(directory),
+            planner,
+            **options,
+        )
+
+    import joblib
 
     payload = joblib.load(directory / (method_id + ".gate.joblib"))
     if method_id == "M11":
@@ -187,7 +205,13 @@ def main(argv=None):
     parser.add_argument(
         "stage",
         choices=[
-            "collect", "train", "ppo", "gates", "evaluate", "ablations", "transfer",
+            "collect",
+            "train",
+            "ppo",
+            "gates",
+            "evaluate",
+            "ablations",
+            "transfer",
             "semantic-transfer",
         ],
     )

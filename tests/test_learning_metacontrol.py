@@ -7,7 +7,12 @@ import threading
 import numpy as np
 import pytest
 from reflexmesh.environments import CaseSpec, SoftwareEnvironment
-from reflexmesh.policies.control import LookaheadPolicy, Metacontroller, TransitionNetwork
+from reflexmesh.policies.control import (
+    LookaheadPolicy,
+    Metacontroller,
+    TransitionNetwork,
+    VolatilityMetacontroller,
+)
 from reflexmesh.policies.rules import GuardedFSMPolicy
 
 
@@ -197,7 +202,9 @@ def test_dependency_scoped_m12_discards_proposal_after_relevant_change(change):
                 )
                 changed = replace(
                     target,
-                    resource_versions={key: value + 1 for key, value in target.resource_versions.items()},
+                    resource_versions={
+                        key: value + 1 for key, value in target.resource_versions.items()
+                    },
                 )
                 next_observation = replace(
                     next_observation,
@@ -237,6 +244,80 @@ def test_dependency_scoped_m12_discards_proposal_after_relevant_change(change):
             env.step("a-refresh")
             policy.predict(env.observe())
             assert policy.discards[0]["reason"] == "binding_changed"
+    finally:
+        policy.close()
+
+
+def test_m13_candidate_uses_observed_dependency_revision_and_redacts_resource_ids():
+    planner = GatedPlanner()
+    policy = VolatilityMetacontroller(
+        GuardedFSMPolicy(),
+        LookaheadPolicy(TransitionNetwork()),
+        planner,
+        stale_loss=1.0,
+        computation_cost=0.2,
+        delay_cost=0.1,
+        use_effects=False,
+        max_planner_calls=1,
+    )
+    try:
+        with SoftwareEnvironment(CaseSpec("C01", "nominal", 41031)) as environment:
+            original = versioned_observation(environment)
+            original = replace(
+                original,
+                candidates=tuple(
+                    replace(candidate, resource_versions={"private/resource-A": 1})
+                    for candidate in original.candidates
+                ),
+            )
+            first = policy.predict(original)
+            assert first.diagnostics["volatility_gate"]["unsupported_group_count"] == 1
+            assert first.diagnostics["delegated"]
+            assert planner.entered.wait(2)
+
+            changed = replace(
+                original,
+                event_id="resource-change",
+                revision=original.revision + 1,
+                candidates=tuple(
+                    replace(candidate, resource_versions={"private/resource-A": 2})
+                    for candidate in original.candidates
+                ),
+            )
+            policy.predict(changed)
+            snapshot = policy.volatility_hazard.snapshot()
+            assert sum(snapshot["windows"].values()) == 1
+            assert sum(snapshot["changes"].values()) == 1
+            assert all("private" not in group for group in snapshot["windows"])
+    finally:
+        planner.release.set()
+        policy.close()
+
+
+def test_m13_does_not_trigger_when_fast_candidate_has_no_resource_frontier():
+    planner = SlowPlanner(0.0)
+    policy = VolatilityMetacontroller(
+        GuardedFSMPolicy(),
+        LookaheadPolicy(TransitionNetwork()),
+        planner,
+        stale_loss=1.0,
+        computation_cost=0.2,
+        delay_cost=0.1,
+        use_effects=False,
+    )
+    try:
+        with SoftwareEnvironment(CaseSpec("C01", "nominal", 41032)) as environment:
+            observation = versioned_observation(environment)
+            observation = replace(
+                observation,
+                candidates=tuple(
+                    replace(candidate, resource_versions={}) for candidate in observation.candidates
+                ),
+            )
+            decision = policy.predict(observation)
+            assert decision.diagnostics["volatility_gate"]["stale_probability_upper"] == 1.0
+            assert not decision.diagnostics["delegated"]
+            assert planner.calls == 0
     finally:
         policy.close()
 

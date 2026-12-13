@@ -14,6 +14,7 @@ from ..contracts import Decision, ModelRequiredError, Observation, validate_deci
 from ..features import FEATURE_NAMES, STATE_KEYS, feature_matrix, state_features
 from ..planners import AsyncDeliberator
 from .planning import proposal_binding
+from .volatility import RevisionHazardModel
 
 
 class TransitionNetwork(nn.Module):
@@ -256,6 +257,11 @@ class Metacontroller(DeferralPolicy):
         planner_ttl_ms=10000,
         max_planner_calls=3,
         dependency_scoped_invalidation=False,
+        volatility_hazard=None,
+        stale_loss=None,
+        computation_cost=None,
+        delay_cost=None,
+        volatility_confidence=0.95,
     ):
         super().__init__(
             MetaFastPolicy(recurrent, effect_model, effect_weight, use_memory, use_effects),
@@ -269,6 +275,11 @@ class Metacontroller(DeferralPolicy):
         self.dependency_scoped_invalidation = dependency_scoped_invalidation
         self.surprise_threshold, self.planner_ttl_ms = surprise_threshold, planner_ttl_ms
         self.max_planner_calls = max_planner_calls
+        self.volatility_hazard = volatility_hazard
+        self.stale_loss = stale_loss
+        self.computation_cost = computation_cost
+        self.delay_cost = delay_cost
+        self.volatility_confidence = volatility_confidence
         self.executor = (
             None
             if dependency_scoped_invalidation
@@ -313,7 +324,9 @@ class Metacontroller(DeferralPolicy):
     def finish_episode(self):
         completed = [job.result().to_dict() for job in self.jobs]
         if self.deliberator is not None:
-            completed.extend(self.deliberator.outcome(request_id) for request_id in self.scoped_requests)
+            completed.extend(
+                self.deliberator.outcome(request_id) for request_id in self.scoped_requests
+            )
         return {
             "planner_calls": len(self.jobs) + len(self.scoped_requests),
             "completed_proposals": completed,
@@ -502,7 +515,20 @@ class Metacontroller(DeferralPolicy):
         # Explicit epistemic insufficiency is a separate conservative request,
         # not claimed to be the fitted value-of-computation optimum.
         insufficient = bool(observation.state.get("uncertain"))
-        request = (benefit > self.threshold and gain > 0) or surprising or insufficient
+        volatility_decision = None
+        if self.volatility_hazard is None:
+            request = (benefit > self.threshold and gain > 0) or surprising or insufficient
+        else:
+            selected = observation.candidate(fast.candidate_id) if fast.candidate_id else None
+            groups = selected.resource_versions if selected is not None else {}
+            volatility_decision = self.volatility_hazard.decide(
+                groups,
+                stale_loss=self.stale_loss,
+                computation_cost=self.computation_cost,
+                delay_cost=self.delay_cost,
+                confidence=self.volatility_confidence,
+            )
+            request = volatility_decision.should_deliberate
         diagnostics = {
             **fast.diagnostics,
             "benefit_probability": benefit,
@@ -510,6 +536,17 @@ class Metacontroller(DeferralPolicy):
             "threshold": self.threshold,
             "delegated": False,
             "planner_calls": len(self.jobs) + len(self.scoped_requests),
+            "volatility_gate": None
+            if volatility_decision is None
+            else {
+                "stale_probability_upper": volatility_decision.stale_probability_upper,
+                "expected_avoided_loss": volatility_decision.expected_avoided_loss,
+                "computation_cost": volatility_decision.computation_cost,
+                "delay_cost": volatility_decision.delay_cost,
+                "supported_groups": volatility_decision.supported_groups,
+                "unsupported_group_count": len(volatility_decision.unsupported_groups),
+                "confidence": volatility_decision.confidence,
+            },
             "ablations": {
                 "memory": self.fast.use_memory,
                 "effects": self.fast.use_effects,
@@ -537,7 +574,9 @@ class Metacontroller(DeferralPolicy):
             self.pending_fast = fast
             diagnostics.update(
                 delegated=True,
-                delegation_trigger="insufficient_evidence"
+                delegation_trigger="resource_volatility_value"
+                if volatility_decision is not None
+                else "insufficient_evidence"
                 if insufficient
                 else "surprise"
                 if surprising
@@ -580,3 +619,95 @@ class Metacontroller(DeferralPolicy):
             reason="persistent_outcome_aware_metacontrol",
             diagnostics=diagnostics,
         )
+
+
+class VolatilityMetacontroller(Metacontroller):
+    """M13 candidate: resource-event hazard controls anticipatory delegation.
+
+    The estimate is scoped to the prior action's explicit resource frontier.
+    Missing versions are not treated as unchanged, and every eventual effect
+    still passes through the native authority and proposal validation paths.
+    """
+
+    policy_id = "M13"
+
+    def __init__(
+        self,
+        recurrent,
+        effect_model,
+        planner,
+        *,
+        stale_loss: float,
+        computation_cost: float,
+        delay_cost: float,
+        confidence: float = 0.95,
+        **options,
+    ):
+        options.pop("use_deferral", None)
+        options.pop("dependency_scoped_invalidation", None)
+        super().__init__(
+            recurrent,
+            effect_model,
+            _NoBenefitModel(),
+            planner,
+            threshold=1.1,
+            use_deferral=True,
+            use_invalidation=True,
+            dependency_scoped_invalidation=True,
+            volatility_hazard=RevisionHazardModel(),
+            stale_loss=stale_loss,
+            computation_cost=computation_cost,
+            delay_cost=delay_cost,
+            volatility_confidence=confidence,
+            **options,
+        )
+        self.previous_versions: dict[str, int] | None = None
+
+    def reset(self, goal_id=None):
+        super().reset(goal_id)
+        self.volatility_hazard.reset()
+        self.previous_versions = None
+
+    @staticmethod
+    def _observed_versions(observation):
+        versions: dict[str, int] = {}
+        inconsistent: set[str] = set()
+        for candidate in observation.candidates:
+            for group, revision in candidate.resource_versions.items():
+                if group in versions and versions[group] != revision:
+                    inconsistent.add(group)
+                versions[group] = revision
+        for group in inconsistent:
+            versions.pop(group, None)
+        return versions
+
+    def predict(self, observation):
+        if self.previous_versions:
+            current = self._observed_versions(observation)
+            groups = set(self.previous_versions)
+            complete = groups.issubset(current)
+            changed = {
+                group
+                for group in groups.intersection(current)
+                if current[group] != self.previous_versions[group]
+            }
+            self.volatility_hazard.observe_window(groups, changed, complete=complete)
+        decision = super().predict(observation)
+        self.previous_versions = None
+        if decision.mode == "act" and decision.candidate_id is not None:
+            self.previous_versions = dict(
+                observation.candidate(decision.candidate_id).resource_versions
+            )
+        return decision
+
+
+class _NoBenefitModel:
+    """Disable M11's signal when M13 replaces it with the hazard-value rule."""
+
+    classes_ = np.asarray([0, 1])
+
+    def predict_proba(self, values):
+        return np.tile([1.0, 0.0], (len(values), 1))
+
+    def predict_gain(self, values):
+        return np.full(len(values), -1.0)

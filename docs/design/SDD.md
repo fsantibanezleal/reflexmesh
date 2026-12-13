@@ -1,5 +1,5 @@
 # Reflexmesh software design
-Date: 2026-09-23; benchmark extension 2026-09-28. Release: 0.1.0 until the next validated package publication.
+Date: 2026-12-13. Current package release: 0.1.3. Candidate work remains unaccepted until issue #41's matched validation gates pass.
 
 ## Review and migration record
 This document consolidates the research-backed architecture and implementation authorized on September 20. ADR-0075 was adopted on September 22, after that implementation and experiment had started. This is an explicit migration, not a retroactive claim that this document was reviewed before development. The user's September 23 instruction authorizes completing the existing scope. New scope requires its own design.
@@ -32,7 +32,28 @@ Offline fitting and the 19,488-episode experiment require installed scientific d
 | M10 | Fixed asynchronous delegation records request, acceptance, rejection and unused completion. |
 | M11 | Paired executed incremental utility fits a calibrated gate with separate threshold selection. |
 | M12 | Recurrent/effect preference, surprise response and learned allocation execute with four component ablations. |
+| M13 candidate | Volatility-conditioned anticipatory control (VCAC) estimates near-term resource-revision hazard from observed, action-bounded event intervals and starts bounded deliberation only when its expected avoided loss exceeds measured computation and delay cost. No utility or efficacy claim is accepted until family-held-out evaluation. |
 Each method has 1,200 core and 24 structural episodes. The full comparison and hashes are checked by the experiment audit; acceptance means implemented and measured, not superior success.
+
+## Candidate M13: Volatility-conditioned anticipatory control
+
+### Motivation and boundary
+
+M12 allocates computation from the current state, model scores, estimated incremental utility, evidence flags and prediction residual. The dynamic-software hypothesis here is different and narrower: past resource-version changes may predict whether the currently selected action's dependency frontier will change during its execution window. If that forecast is informative, a controller could start a bounded plan refresh before the next action boundary and reduce critical-path recovery after a conflict. The hypothesis is falsified if hazard calibration does not transfer to unseen workflow families, if earlier work merely increases planner cost, or if the candidate fails to improve the matched success/latency/cost frontier.
+
+Rational metareasoning grounds valuation of computation in expected change to decision utility (Russell and Wefald, IJCAI 1989). Event-triggered predictive control already schedules updates based on predicted state deviation and uncertainty; learning-based Gaussian-process MPC has been reported with recursive-feasibility conditions (Hashimoto et al., IEEE Transactions on Cybernetics, 2025, DOI 10.1109/TCYB.2025.3536606). Runtime shielding separately keeps hard safety constraints outside the learned controller (Alshiekh et al., AAAI 2018). These works establish relevant prior mechanisms, not novelty of VCAC. PlanFence's exact dependency-frontier check remains a required comparator; resource-scoped invalidation by itself is explicitly excluded as a contribution.
+
+### Proposed decision rule
+
+An exposure is one completed action window with a known start and finish resource-version map and an independently recorded event schedule. For dependency group g, let n_g be the number of valid exposure windows and k_g the windows containing a relevant revision. The candidate uses a Wilson upper bound on each Bernoulli event rate, Bonferroni-adjusted across the selected groups, then a union bound across resource groups. These bounds require no independence assumption between resource events. A group without observed exposure receives the vacuous bound of one. An incomplete window is not evidence of stability. A newly observed relevant revision still causes the common broker/PlanFence validation path to recheck or reject the action; the forecast never grants authority.
+
+The testable candidate gate is p_stale_upper(x) * L_stale(x) > c_compute(x) + c_delay(x), subject to the same fixed call and deadline budgets as all model-facing arms. L_stale must come from action-paired, independently verified outcomes and cannot be inferred from revision frequency alone. Unknown lineage, missing event timing, or an unfit loss estimate falls back to the preregistered safe baseline and records why; it does not silently assume zero risk or zero cost. The forecast and all exposure counters reset at the episode boundary; lineage binds every event and exposure.
+
+### Implementation and comparison
+
+The planned state is bounded by configured resource groups rather than workspace size. The fast decision needs keyed counters and a small number of arithmetic operations; an update is proportional to changed dependency groups. The candidate will be implemented in Python first because the expensive planner remains asynchronous and no current evidence shows that the posterior arithmetic is the latency bottleneck. The native Rust broker remains authoritative. Numba, GPU and browser/WASM paths are rejected for this candidate unless a measured end-to-end profile shows material decision cost: added warmup, data copies, dependency and release complexity would otherwise dominate this small scalar update. Acceptance must measure Python feature/update cost, full policy decision overhead, cold and warm latency, planner calls/tokens, peak RSS, and end-to-end completion on the same machine and cases.
+
+Family-disjoint training, validation and test sets are required. The method must be compared against M01, M12, the PlanFence reference, fixed/asynchronous delegation and full replanning on the same registered schedules and independent verifier, with all failures retained. Event probability calibration, risk-bin coverage, verified success, stale and forbidden effects, critical-path latency and total computation cost are reported separately. No candidate may be fitted or selected from held-out test outcomes. The complete hypothesis, source set, algorithm, hyperparameters, splits and falsification criteria are tracked in Reflexmesh issue #41 and Neuraxis issue #138. Implementation alone is not an accepted beyond-method result.
 
 ## Case taxonomy and coverage
 C01-C04 cover files, indexing, validation and build recovery. C05-C08 cover HTTP retry, ambiguous writes, process cancellation and restart. C09-C12 cover bounded storage, DAGs, revision conflict and agent jobs. C13-C16 cover planner deadlines, invalid arguments, untrusted text and missing evidence. C17-C20 cover new capabilities, event ordering, reliability drift and actual crash recovery.
