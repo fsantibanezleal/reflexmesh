@@ -14,6 +14,66 @@ from reflexmesh.policies.control import (
     VolatilityMetacontroller,
 )
 from reflexmesh.policies.rules import GuardedFSMPolicy
+from reflexmesh.learning.hazard import fit_hazard_artifact
+
+
+def fitted_hazard_model():
+    operations = {
+        "refresh",
+        "ack_event",
+        "wait_dependency",
+        "move",
+        "index",
+        "inspect",
+        "validate",
+        "quarantine",
+        "accept",
+        "run_test",
+        "repair_config",
+        "report",
+        "http_get",
+        "backoff",
+        "http_post",
+        "http_status",
+        "finish",
+        "cancel",
+        "wait",
+        "restart",
+        "collect",
+        "cleanup",
+        "write",
+        "extract",
+        "transform",
+        "rebase",
+        "cas_write",
+        "spawn",
+        "reject",
+        "invoke",
+        "reorder",
+        "reconcile",
+    }
+    records = [
+        {
+            "family_id": family,
+            "episode_id": f"{family}-{operation}-{index}",
+            "context": f"sandbox.{operation}::{operation}",
+            "duration_ms": 1000.0,
+            "event_count": 100,
+        }
+        for family in ("train-family-a", "train-family-b", "train-family-c")
+        for operation in operations
+        for index in range(20)
+    ]
+    return fit_hazard_artifact(
+        records,
+        {
+            "training_families": ["train-family-a", "train-family-b", "train-family-c"],
+            "validation_families": ["validation-family"],
+            "test_families": ["test-family"],
+            "source_revision": "a" * 40,
+        },
+        minimum_training_exposures=20,
+    )
 
 
 class Benefit:
@@ -248,13 +308,15 @@ def test_dependency_scoped_m12_discards_proposal_after_relevant_change(change):
         policy.close()
 
 
-def test_m13_candidate_uses_observed_dependency_revision_and_redacts_resource_ids():
+def test_m13_candidate_uses_train_derived_context_and_keeps_it_across_episode_reset():
     planner = GatedPlanner()
     policy = VolatilityMetacontroller(
         GuardedFSMPolicy(),
         LookaheadPolicy(TransitionNetwork()),
         planner,
-        stale_loss=1.0,
+        hazard_model=fitted_hazard_model(),
+        horizon_ms=1000.0,
+        stale_loss=100.0,
         computation_cost=0.2,
         delay_cost=0.1,
         use_effects=False,
@@ -271,36 +333,29 @@ def test_m13_candidate_uses_observed_dependency_revision_and_redacts_resource_id
                 ),
             )
             first = policy.predict(original)
-            assert first.diagnostics["volatility_gate"]["unsupported_group_count"] == 1
+            assert first.diagnostics["volatility_gate"]["context_supported"]
             assert first.diagnostics["delegated"]
             assert planner.entered.wait(2)
-
-            changed = replace(
-                original,
-                event_id="resource-change",
-                revision=original.revision + 1,
-                candidates=tuple(
-                    replace(candidate, resource_versions={"private/resource-A": 2})
-                    for candidate in original.candidates
-                ),
-            )
-            policy.predict(changed)
             snapshot = policy.volatility_hazard.snapshot()
-            assert sum(snapshot["windows"].values()) == 1
-            assert sum(snapshot["changes"].values()) == 1
-            assert all("private" not in group for group in snapshot["windows"])
+            assert snapshot["contexts"]
+            assert snapshot["episode_events"] == {}
+            policy.reset("next-episode")
+            assert policy.volatility_hazard.snapshot()["contexts"] == snapshot["contexts"]
+            assert policy.volatility_hazard.snapshot()["episode_events"] == {}
     finally:
         planner.release.set()
         policy.close()
 
 
-def test_m13_does_not_trigger_when_fast_candidate_has_no_resource_frontier():
+def test_m13_fails_closed_when_action_context_has_no_configured_horizon():
     planner = SlowPlanner(0.0)
     policy = VolatilityMetacontroller(
         GuardedFSMPolicy(),
         LookaheadPolicy(TransitionNetwork()),
         planner,
-        stale_loss=1.0,
+        hazard_model=fitted_hazard_model(),
+        horizon_ms={"unrelated.tool::operation": 1000.0},
+        stale_loss=100.0,
         computation_cost=0.2,
         delay_cost=0.1,
         use_effects=False,
@@ -308,14 +363,12 @@ def test_m13_does_not_trigger_when_fast_candidate_has_no_resource_frontier():
     try:
         with SoftwareEnvironment(CaseSpec("C01", "nominal", 41032)) as environment:
             observation = versioned_observation(environment)
-            observation = replace(
-                observation,
-                candidates=tuple(
-                    replace(candidate, resource_versions={}) for candidate in observation.candidates
-                ),
-            )
             decision = policy.predict(observation)
-            assert decision.diagnostics["volatility_gate"]["stale_probability_upper"] == 1.0
+            assert decision.diagnostics["volatility_gate"] is None
+            assert (
+                decision.diagnostics["volatility_fallback_reason"]
+                == "missing_action_context_or_horizon_or_cost"
+            )
             assert not decision.diagnostics["delegated"]
             assert planner.calls == 0
     finally:

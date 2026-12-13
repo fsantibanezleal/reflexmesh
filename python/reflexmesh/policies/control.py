@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import time
+import math
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import replace
@@ -520,15 +522,27 @@ class Metacontroller(DeferralPolicy):
             request = (benefit > self.threshold and gain > 0) or surprising or insufficient
         else:
             selected = observation.candidate(fast.candidate_id) if fast.candidate_id else None
-            groups = selected.resource_versions if selected is not None else {}
-            volatility_decision = self.volatility_hazard.decide(
-                groups,
-                stale_loss=self.stale_loss,
-                computation_cost=self.computation_cost,
-                delay_cost=self.delay_cost,
-                confidence=self.volatility_confidence,
-            )
-            request = volatility_decision.should_deliberate
+            context = self._action_context(selected) if selected is not None else None
+            horizon = self._configured_value(self.horizon_ms, context, None, None)
+            stale_loss = self._configured_value(self.stale_loss, context, None, None)
+            computation_cost = self._configured_value(self.computation_cost, context, None, None)
+            delay_cost = self._configured_value(self.delay_cost, context, None, None)
+            if context is None or any(
+                value is None for value in (horizon, stale_loss, computation_cost, delay_cost)
+            ):
+                volatility_decision = None
+                request = False
+                fallback_reason = "missing_action_context_or_horizon_or_cost"
+            else:
+                volatility_decision = self.volatility_hazard.decide(
+                    context,
+                    horizon_ms=horizon,
+                    stale_loss=stale_loss,
+                    computation_cost=computation_cost,
+                    delay_cost=delay_cost,
+                )
+                request = volatility_decision.should_deliberate
+                fallback_reason = volatility_decision.fallback_reason
         diagnostics = {
             **fast.diagnostics,
             "benefit_probability": benefit,
@@ -539,14 +553,18 @@ class Metacontroller(DeferralPolicy):
             "volatility_gate": None
             if volatility_decision is None
             else {
-                "stale_probability_upper": volatility_decision.stale_probability_upper,
+                "event_probability": volatility_decision.event_probability,
                 "expected_avoided_loss": volatility_decision.expected_avoided_loss,
                 "computation_cost": volatility_decision.computation_cost,
                 "delay_cost": volatility_decision.delay_cost,
-                "supported_groups": volatility_decision.supported_groups,
-                "unsupported_group_count": len(volatility_decision.unsupported_groups),
-                "confidence": volatility_decision.confidence,
+                "context_supported": volatility_decision.context_supported,
+                "training_exposures": volatility_decision.training_exposures,
+                "horizon_ms": volatility_decision.horizon_ms,
+                "fallback_reason": volatility_decision.fallback_reason,
             },
+            "volatility_fallback_reason": (
+                fallback_reason if self.volatility_hazard is not None else None
+            ),
             "ablations": {
                 "memory": self.fast.use_memory,
                 "effects": self.fast.use_effects,
@@ -637,12 +655,21 @@ class VolatilityMetacontroller(Metacontroller):
         effect_model,
         planner,
         *,
-        stale_loss: float,
-        computation_cost: float,
-        delay_cost: float,
-        confidence: float = 0.95,
+        hazard_model: RevisionHazardModel,
+        stale_loss: float | Mapping[str, float],
+        computation_cost: float | Mapping[str, float],
+        delay_cost: float | Mapping[str, float],
+        horizon_ms: float | Mapping[str, float],
         **options,
     ):
+        if not isinstance(hazard_model, RevisionHazardModel):
+            raise ValueError("M13 requires a validated, train-derived hazard model")
+        hazard_model.require_training_provenance()
+        self._validate_cost_config(stale_loss, "stale_loss", allow_zero=True)
+        self._validate_cost_config(computation_cost, "computation_cost", allow_zero=True)
+        self._validate_cost_config(delay_cost, "delay_cost", allow_zero=True)
+        self._validate_cost_config(horizon_ms, "horizon_ms", allow_zero=False)
+        self.horizon_ms = horizon_ms
         options.pop("use_deferral", None)
         options.pop("dependency_scoped_invalidation", None)
         super().__init__(
@@ -654,51 +681,57 @@ class VolatilityMetacontroller(Metacontroller):
             use_deferral=True,
             use_invalidation=True,
             dependency_scoped_invalidation=True,
-            volatility_hazard=RevisionHazardModel(),
+            volatility_hazard=hazard_model,
             stale_loss=stale_loss,
             computation_cost=computation_cost,
             delay_cost=delay_cost,
-            volatility_confidence=confidence,
             **options,
         )
-        self.previous_versions: dict[str, int] | None = None
 
     def reset(self, goal_id=None):
         super().reset(goal_id)
-        self.volatility_hazard.reset()
-        self.previous_versions = None
-
-    @staticmethod
-    def _observed_versions(observation):
-        versions: dict[str, int] = {}
-        inconsistent: set[str] = set()
-        for candidate in observation.candidates:
-            for group, revision in candidate.resource_versions.items():
-                if group in versions and versions[group] != revision:
-                    inconsistent.add(group)
-                versions[group] = revision
-        for group in inconsistent:
-            versions.pop(group, None)
-        return versions
+        self.volatility_hazard.reset_episode()
 
     def predict(self, observation):
-        if self.previous_versions:
-            current = self._observed_versions(observation)
-            groups = set(self.previous_versions)
-            complete = groups.issubset(current)
-            changed = {
-                group
-                for group in groups.intersection(current)
-                if current[group] != self.previous_versions[group]
-            }
-            self.volatility_hazard.observe_window(groups, changed, complete=complete)
-        decision = super().predict(observation)
-        self.previous_versions = None
-        if decision.mode == "act" and decision.candidate_id is not None:
-            self.previous_versions = dict(
-                observation.candidate(decision.candidate_id).resource_versions
-            )
-        return decision
+        return super().predict(observation)
+
+    @staticmethod
+    def _action_context(candidate):
+        operation = candidate.arguments.get("operation")
+        if not isinstance(operation, str) or not operation:
+            return None
+        return f"{candidate.tool}::{operation}"
+
+    @staticmethod
+    def _configured_value(config, context, candidate, feature_name):
+        if isinstance(config, Mapping):
+            return config.get(context) if context is not None else None
+        if config is not None:
+            return config
+        if candidate is not None and feature_name is not None:
+            return candidate.features.get(feature_name)
+        return None
+
+    @staticmethod
+    def _validate_cost_config(config, name, *, allow_zero):
+        if isinstance(config, Mapping) and any(
+            not isinstance(key, str) or not key for key in config
+        ):
+            raise ValueError(f"{name} configuration keys must be nonempty context strings")
+        values = config.values() if isinstance(config, Mapping) else (config,)
+        values = tuple(values)
+        if isinstance(config, Mapping) and not values:
+            raise ValueError(f"{name} configuration must not be empty")
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+            or (not allow_zero and value == 0)
+            for value in values
+        ):
+            qualifier = "nonnegative" if allow_zero else "positive"
+            raise ValueError(f"{name} values must be finite and {qualifier}")
 
 
 class _NoBenefitModel:

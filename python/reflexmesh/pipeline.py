@@ -57,11 +57,12 @@ def make_policy(method_id, checkpoint_dir, planner=None, **options):
     if method_id == "M13":
         from .policies.control import VolatilityMetacontroller
 
-        required = ("stale_loss", "computation_cost", "delay_cost")
+        required = ("hazard_model", "horizon_ms", "stale_loss", "computation_cost", "delay_cost")
         missing = [name for name in required if name not in options]
         if missing:
             raise ModelRequiredError(
-                "M13 requires train-derived, measured gate values: " + ", ".join(missing)
+                "M13 requires a train-derived hazard_model and measured gate values: "
+                + ", ".join(missing)
             )
         from .policies.recurrent import RecurrentPolicy
 

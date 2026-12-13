@@ -35,6 +35,10 @@ dev = ["pytest>=8", "pytest-asyncio>=0.25", "ruff>=0.11", "build>=1.2", "twine>=
 [tool.setuptools.packages.find]
 where = ["python"]
 
+[tool.setuptools]
+include-package-data = true
+exclude-package-data = {"*" = ["__pycache__/*", "*.py[cod]"]}
+
 [tool.setuptools.package-data]
 reflexmesh = ["py.typed", "*.json"]
 
