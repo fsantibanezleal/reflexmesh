@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 from setuptools import setup
@@ -11,6 +12,13 @@ from setuptools.command.build_py import build_py
 class BuildWithNativeLineage(build_py):
     def run(self):
         super().run()
+        build_root = Path(self.build_lib).resolve()
+        for cache_dir in build_root.rglob("__pycache__"):
+            if cache_dir.is_dir():
+                shutil.rmtree(cache_dir)
+        for cache_file in build_root.rglob("*.py[co]"):
+            if cache_file.is_file():
+                cache_file.unlink()
         root = Path(__file__).resolve().parent
         sources = sorted([*root.glob("Cargo.*"), *(root / "rust").rglob("*.rs")])
         hashes = {

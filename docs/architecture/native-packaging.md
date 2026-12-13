@@ -32,12 +32,19 @@ Local final-wheel audit procedure:
 
 ```powershell
 python -m build --outdir artifacts/package-audit-final
+python scripts/check_wheel_contents.py artifacts/package-audit-final/reflexmesh-<version>-<python>-<platform>.whl
 python -m twine check artifacts/package-audit-final/*
 python -m venv .external/package-base-only
 .external/package-base-only/Scripts/python -m pip install artifacts/package-audit-final/reflexmesh-0.1.0-cp312-cp312-win_amd64.whl
 .external/package-base-only/Scripts/python -I -m reflexmesh.benchmarks.package_audit --checkpoints artifacts/checkpoints --require-base-only --output docs/architecture/native-package-base-audit.json
 .external/package-base-only/Scripts/python -m pip check
 ```
+
+The wheel-content gate rejects `__pycache__` and compiled Python cache files,
+requires the M13 estimator and native-source lineage manifest, and checks for
+exactly one native extension. This protects against stale bytecode left by a
+reused setuptools build directory; a successful wheel build alone is not a
+clean-package assertion.
 
 The audit asserts an installed `site-packages` import, actual file write and
 native replay, and actual C01 document routing with M01, M02 and cached native
