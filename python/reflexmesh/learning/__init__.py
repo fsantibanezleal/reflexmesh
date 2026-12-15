@@ -2,6 +2,7 @@
 
 from .dataset import assert_disjoint, collect, load_episodes
 from .hazard import fit_hazard_artifact
+from .exposure import HazardExposureRecord, HazardExposureRecorder
 
 
 def __getattr__(name):
@@ -17,6 +18,8 @@ __all__ = [
     "collect",
     "load_episodes",
     "fit_hazard_artifact",
+    "HazardExposureRecord",
+    "HazardExposureRecorder",
     "train_classical",
     "train_recurrent",
     "train_transition",

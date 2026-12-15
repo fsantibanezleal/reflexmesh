@@ -3,9 +3,8 @@ from __future__ import annotations
 import math
 
 import pytest
-
-from reflexmesh.policies.volatility import RevisionHazardModel
 from reflexmesh.learning.hazard import fit_hazard_artifact
+from reflexmesh.policies.volatility import RevisionHazardModel
 
 
 def fitted(*, events=0, exposure=1000.0, minimum=1):
@@ -161,6 +160,7 @@ def test_training_artifact_enforces_family_split_and_binds_provenance():
             "context": "sandbox.read::inspect",
             "duration_ms": 1000.0,
             "event_count": index % 2,
+            "source_schema_sha256": "c" * 64,
         }
         for family in ("family-a", "family-d", "family-e")
         for index in range(20)
@@ -179,6 +179,19 @@ def test_training_artifact_enforces_family_split_and_binds_provenance():
     assert RevisionHazardModel.from_json(model.to_json()).snapshot() == model.snapshot()
     assert model.artifact_provenance["training_row_count"] == 60
     assert model.artifact_provenance["training_episode_count"] == 60
+    assert len(model.artifact_provenance["training_data_sha256"]) == 64
+    changed_source_rows = [dict(row) for row in records]
+    changed_source_rows[0]["source_schema_sha256"] = "d" * 64
+    changed_source_model = fit_hazard_artifact(changed_source_rows, splits, minimum_training_exposures=20)
+    assert (
+        changed_source_model.artifact_provenance["training_data_sha256"]
+        != model.artifact_provenance["training_data_sha256"]
+    )
+
+    missing_source_schema = {**records[0]}
+    del missing_source_schema["source_schema_sha256"]
+    with pytest.raises(ValueError, match="source_schema_sha256"):
+        fit_hazard_artifact([missing_source_schema], splits)
 
     contaminated = [*records, {**records[0], "family_id": "family-b"}]
     with pytest.raises(ValueError, match="non-training family"):

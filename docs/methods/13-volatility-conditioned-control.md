@@ -1,6 +1,6 @@
 # Duration-aware anticipatory control (candidate)
 
-**Status:** research candidate in [issue #41](https://github.com/fsantibanezleal/reflexmesh/issues/41). The corrected estimator and fail-closed adapter are under implementation. No complete matched evaluation, independent family-held-out calibration, utility result, novelty result or superiority result exists. It is not part of the frozen Neuraxis method matrix.
+**Status:** research candidate in [issue #41](https://github.com/fsantibanezleal/reflexmesh/issues/41). The corrected estimator, fail-closed adapter, and opt-in exposure-recorder contract are implemented. No trusted production event source, complete dataset, matched evaluation, independent family-held-out calibration, utility result, novelty result or superiority result exists. It is not part of the frozen Neuraxis method matrix.
 
 ## Question and contribution boundary
 
@@ -29,6 +29,7 @@ The target is the probability that one or more relevant resource revisions occur
 | `context` | registered tool identity plus declared operation class | nonempty; no resource, goal, episode or family identifier |
 | `duration_ms` | fully observed exposure time for that context | finite and strictly positive |
 | `event_count` | verified relevant revisions during that exposure | integer, nonnegative; never inferred from a Boolean if multiple changes are possible |
+| `source_schema_sha256` | digest of the authoritative event-source contract | lowercase 64-character SHA-256; included in the canonical training-data provenance |
 
 Family IDs and episode IDs are not model features. The fitter rejects validation or test family rows, and requires at least three nonempty, pairwise-disjoint training families plus nonempty validation and test families and a full source Git SHA. Runtime support is checked per context for the minimum exposure count and independent-family count. The caller still owns the source dataset's split declaration; the artifact records its hashes and the code can only verify the rows it receives.
 
@@ -68,7 +69,7 @@ The estimator is implemented in Python because its update and prediction use sca
 
 `RevisionHazardModel.fit` is a low-level fitting primitive. Production use must fit through `fit_hazard_artifact`, which enforces the family-split manifest, validates record lineage, and binds training-data, split, training-family and source-revision hashes. M13 rejects a model without this receipt. Artifacts serialize deterministically with a schema version. They contain hashed stable contexts, posterior sufficient statistics, split provenance and optional episode-local observations.
 
-The estimator is not yet connected to an authentic, family-disjoint action-window dataset. Existing fixed-step episodes do not establish real elapsed exposure or counts of repeated revisions and must not be relabelled as such. A validated dataset must instrument action start/end, resource revision events and independent event counts. Until then the fit primitive is tested using explicitly synthetic records only, and no synthetic fit artifact may be used to claim product efficacy.
+The package now provides `HazardExposureRecorder`, an opt-in in-memory contract for action-window sources. It uses a monotonic clock, requires complete ordered source streams and opening/closing watermarks, checks each relevant resource revision, and emits a censored row on a gap, revision jump, cancellation or unknown effect. Hard limits cap a recorder at 1,024 concurrent windows, 64 event sources and 1,024 tracked resources per window; window IDs are limited to 128 characters and resource IDs to 4,096 characters. It exports only caller-approved action context, opaque family/episode UUIDs, elapsed duration, count and content digests; resource IDs, prompts, arguments, outputs and wall-clock timestamps are not retained. Resource IDs are HMACed with an ephemeral per-window key before entering the event digest, preventing digest-based dictionary guessing and cross-window correlation. This is data minimization, not anonymity: callers remain responsible for keeping the approved context and UUIDs non-identifying. The recorder does not authenticate the caller or discover external changes by itself. A trusted source adapter must instrument every relevant revision and preserve the source cursor; missing such an adapter means the row cannot be called complete. No source is yet connected to the Neuraxis dynamic runner or an authentic product workload. Existing fixed-step episodes do not establish real elapsed exposure or counts of repeated revisions and must not be relabelled as such. Until a validated family-disjoint dataset exists, the fit primitive is tested using explicitly synthetic records only, and no synthetic fit artifact may be used to claim product efficacy.
 
 ## Validation and falsification
 

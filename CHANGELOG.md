@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Add an opt-in, monotonic, sequence-checked hazard-exposure recorder that emits privacy-bounded complete or censored rows; it does not authenticate or automatically collect from event sources.
+
 ## 0.01.004 - 2026-12-13
 
 ### Added

@@ -22,8 +22,9 @@ def fit_hazard_artifact(
     """Fit only the declared training families and bind artifact provenance.
 
     Each record must contain ``family_id``, ``episode_id``, ``context``,
-    ``duration_ms`` and ``event_count``. Validation/test rows are not accepted
-    as fit input. The caller is responsible for maintaining the manifest's
+    ``duration_ms``, ``event_count`` and a lowercase SHA-256
+    ``source_schema_sha256``. Validation/test rows are not accepted as fit
+    input. The caller is responsible for maintaining the manifest's
     correspondence with the source dataset; the function proves the rows it
     receives comply with the declared family boundary and records hashes.
     """
@@ -66,6 +67,7 @@ def fit_hazard_artifact(
             raise ValueError("context must be a nonempty string")
         duration = record.get("duration_ms")
         count = record.get("event_count")
+        source_schema = record.get("source_schema_sha256")
         if (
             isinstance(duration, bool)
             or not isinstance(duration, (int, float))
@@ -75,6 +77,12 @@ def fit_hazard_artifact(
             raise ValueError("duration_ms must be a finite positive number")
         if type(count) is not int or count < 0:
             raise ValueError("event_count must be a nonnegative integer")
+        if (
+            not isinstance(source_schema, str)
+            or len(source_schema) != 64
+            or any(char not in "0123456789abcdef" for char in source_schema)
+        ):
+            raise ValueError("source_schema_sha256 must be a lowercase SHA-256 digest")
         # The model performs numeric validation; normalize accepted values to
         # finite JSON values before computing provenance.
         row = {
@@ -83,6 +91,7 @@ def fit_hazard_artifact(
             "context": context,
             "duration_ms": duration,
             "event_count": count,
+            "source_schema_sha256": source_schema,
         }
         canonical_rows.append(row)
         episodes_by_family.setdefault(family, set()).add(episode)
@@ -99,6 +108,7 @@ def fit_hazard_artifact(
             str(row["family_id"]),
             str(row["episode_id"]),
             str(row["context"]),
+            str(row["source_schema_sha256"]),
             float(row["duration_ms"]),
             int(row["event_count"]),
         )
