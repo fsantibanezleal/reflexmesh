@@ -17,6 +17,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python scripts/check_package_versions.py
       - run: python scripts/check_ci_budget.py
       - run: python scripts/check_sdd.py
       - uses: dtolnay/rust-toolchain@stable
