@@ -55,6 +55,8 @@ class HazardExposureRecord:
             "context": self.context,
             "duration_ms": self.duration_ms,
             "event_count": self.event_count,
+            "complete": True,
+            "censor_reason": None,
             "source_schema_sha256": self.source_schema_sha256,
         }
 

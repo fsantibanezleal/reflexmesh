@@ -148,7 +148,7 @@ Gate: tests/test_learning_metacontrol.py::test_m13_fails_closed_when_action_cont
 R-026 WHEN an episode ends, THE M13 runtime SHALL clear episode-local observations while retaining the validated training artifact.
 Gate: tests/test_volatility.py::test_episode_adaptation_is_timed_and_reset_preserves_fitted_artifact
 R-027 WHEN an exposure source has a sequence gap, unverifiable revision jump, incomplete source watermark, or nonverified terminal result, THE recorder SHALL emit a censored row that the fitter refuses.
-Gate: tests/test_hazard_exposure.py::test_incomplete_or_unverifiable_windows_are_censored; tests/test_volatility.py::test_training_artifact_rejects_censored_or_unproven_exposures
+Gate: tests/test_hazard_exposure.py::test_censored_recorder_output_is_refused_by_the_artifact_fitter
 R-028 WHEN an exposure row enters a fitted artifact, THE fitter SHALL bind its authoritative source-schema digest into the training-data provenance.
 Gate: tests/test_volatility.py::test_training_artifact_enforces_family_split_and_binds_provenance
 R-029 WHEN an exposure recorder shuts down with an active window, THE recorder SHALL emit a censored record that cannot enter training.
