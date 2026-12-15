@@ -137,6 +137,33 @@ def test_window_limits_and_pseudonymous_lineage_contract():
         )
 
 
+def test_hard_bounds_reject_oversized_configuration_and_identifiers():
+    with pytest.raises(ValueError, match="hard bound"):
+        HazardExposureRecorder(SOURCE_SCHEMA, max_active_windows=1025)
+
+    model = recorder()
+    with pytest.raises(ValueError, match="window_id"):
+        begin(model, "w" * 129)
+
+    with pytest.raises(ValueError, match="resource identifiers"):
+        model.begin(
+            "long-resource",
+            family_id=str(uuid.uuid4()),
+            episode_id=str(uuid.uuid4()),
+            context="filesystem.read::inspect",
+            resources={"r" * 4097: 0},
+            source_watermarks={"broker": 0},
+        )
+
+    begin(model)
+    with pytest.raises(ValueError, match="resource_id"):
+        model.observe_revision(
+            "w1", source_id="broker", source_sequence=5, resource_id="r" * 4097, revision=4
+        )
+    row = model.finish("w1", source_watermarks={"broker": 4}, outcome_status="completed_verified")
+    assert not row.complete and row.censor_reason == "invalid_resource"
+
+
 def test_orderly_shutdown_returns_only_censored_records():
     model = recorder()
     begin(model)

@@ -20,6 +20,11 @@ from dataclasses import asdict, dataclass
 _SAFE_SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _SAFE_CONTEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _COMPLETE_OUTCOMES = {"completed_verified", "failed_verified"}
+_MAX_WINDOW_ID_LENGTH = 128
+_MAX_RESOURCE_ID_LENGTH = 4096
+_MAX_ACTIVE_WINDOWS = 1024
+_MAX_SOURCES = 64
+_MAX_RESOURCES_PER_WINDOW = 1024
 
 
 @dataclass(frozen=True)
@@ -99,6 +104,13 @@ class HazardExposureRecorder:
         ):
             if type(value) is not int or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
+        for name, value, ceiling in (
+            ("max_active_windows", max_active_windows, _MAX_ACTIVE_WINDOWS),
+            ("max_sources", max_sources, _MAX_SOURCES),
+            ("max_resources_per_window", max_resources_per_window, _MAX_RESOURCES_PER_WINDOW),
+        ):
+            if value > ceiling:
+                raise ValueError(f"{name} cannot exceed the hard bound {ceiling}")
         if not callable(clock_ns):
             raise TypeError("clock_ns must be callable")
         self.source_schema_sha256 = source_schema_sha256
@@ -125,8 +137,13 @@ class HazardExposureRecorder:
         """Start one exposure at the recorder's monotonic clock boundary."""
         _opaque_uuid(family_id, "family_id")
         _opaque_uuid(episode_id, "episode_id")
-        if not isinstance(window_id, str) or not window_id or window_id in self._windows:
-            raise ValueError("window_id must be unique and nonempty")
+        if (
+            not isinstance(window_id, str)
+            or not window_id
+            or len(window_id) > _MAX_WINDOW_ID_LENGTH
+            or window_id in self._windows
+        ):
+            raise ValueError(f"window_id must be unique, nonempty and at most {_MAX_WINDOW_ID_LENGTH} characters")
         if not isinstance(context, str) or not _SAFE_CONTEXT.fullmatch(context):
             raise ValueError("context must be a stable, non-sensitive action label")
         if len(self._windows) >= self.max_active_windows:
@@ -187,9 +204,13 @@ class HazardExposureRecorder:
             self._censor(window, "sequence_gap_or_duplicate")
         else:
             window.last_sequences[source_id] = source_sequence
-        if not isinstance(resource_id, str) or not resource_id:
+        if (
+            not isinstance(resource_id, str)
+            or not resource_id
+            or len(resource_id) > _MAX_RESOURCE_ID_LENGTH
+        ):
             self._censor(window, "invalid_resource")
-            raise ValueError("resource_id must be nonempty")
+            raise ValueError(f"resource_id must be nonempty and at most {_MAX_RESOURCE_ID_LENGTH} characters")
         if type(revision) is not int or revision < 0:
             self._censor(window, "invalid_revision")
             raise ValueError("revision must be a nonnegative integer")
@@ -331,8 +352,14 @@ def _resource_map(value: Mapping[str, int], maximum: int, salt: bytes) -> dict[s
         raise ValueError("resource revisions must be a bounded nonempty mapping")
     result: dict[str, int] = {}
     for resource_id, revision in value.items():
-        if not isinstance(resource_id, str) or not resource_id:
-            raise ValueError("resource identifiers must be nonempty strings")
+        if (
+            not isinstance(resource_id, str)
+            or not resource_id
+            or len(resource_id) > _MAX_RESOURCE_ID_LENGTH
+        ):
+            raise ValueError(
+                f"resource identifiers must be nonempty strings of at most {_MAX_RESOURCE_ID_LENGTH} characters"
+            )
         if type(revision) is not int or revision < 0:
             raise ValueError("resource revisions must be nonnegative integers")
         result[hmac.new(salt, resource_id.encode("utf-8"), hashlib.sha256).hexdigest()] = revision
