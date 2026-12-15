@@ -22,11 +22,14 @@ def fit_hazard_artifact(
     """Fit only the declared training families and bind artifact provenance.
 
     Each record must contain ``family_id``, ``episode_id``, ``context``,
-    ``duration_ms``, ``event_count`` and a lowercase SHA-256
-    ``source_schema_sha256``. Validation/test rows are not accepted as fit
-    input. The caller is responsible for maintaining the manifest's
-    correspondence with the source dataset; the function proves the rows it
-    receives comply with the declared family boundary and records hashes.
+    ``duration_ms``, ``event_count``, ``complete=True``,
+    ``censor_reason=None`` and a lowercase SHA-256 ``source_schema_sha256``.
+    Incomplete/censored exposures are rejected because treating their observed
+    time as complete would bias the event-rate estimate downward. Validation/
+    test rows are not accepted as fit input. The caller is responsible for
+    maintaining the manifest's correspondence with the source dataset; the
+    function proves the rows it receives comply with the declared family
+    boundary and records hashes.
     """
     if not isinstance(split_manifest, Mapping):
         raise ValueError("split_manifest must be a mapping")
@@ -65,6 +68,14 @@ def fit_hazard_artifact(
             raise ValueError("episode_id must be a nonempty string")
         if not isinstance(context, str) or not context:
             raise ValueError("context must be a nonempty string")
+        if type(record.get("complete")) is not bool:
+            raise ValueError("complete must be boolean")
+        if (
+            record["complete"] is not True
+            or "censor_reason" not in record
+            or record["censor_reason"] is not None
+        ):
+            raise ValueError("fit input contains an incomplete or censored exposure")
         duration = record.get("duration_ms")
         count = record.get("event_count")
         source_schema = record.get("source_schema_sha256")
@@ -91,6 +102,8 @@ def fit_hazard_artifact(
             "context": context,
             "duration_ms": duration,
             "event_count": count,
+            "complete": True,
+            "censor_reason": None,
             "source_schema_sha256": source_schema,
         }
         canonical_rows.append(row)

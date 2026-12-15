@@ -59,6 +59,8 @@ def fitted_hazard_model():
             "context": f"sandbox.{operation}::{operation}",
             "duration_ms": 1000.0,
             "event_count": 100,
+            "complete": True,
+            "censor_reason": None,
             "source_schema_sha256": "c" * 64,
         }
         for family in ("train-family-a", "train-family-b", "train-family-c")

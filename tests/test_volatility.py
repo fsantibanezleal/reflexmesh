@@ -160,6 +160,8 @@ def test_training_artifact_enforces_family_split_and_binds_provenance():
             "context": "sandbox.read::inspect",
             "duration_ms": 1000.0,
             "event_count": index % 2,
+            "complete": True,
+            "censor_reason": None,
             "source_schema_sha256": "c" * 64,
         }
         for family in ("family-a", "family-d", "family-e")
@@ -199,6 +201,39 @@ def test_training_artifact_enforces_family_split_and_binds_provenance():
     overlap = {**splits, "test_families": ["family-a"]}
     with pytest.raises(ValueError, match="pairwise disjoint"):
         fit_hazard_artifact(records, overlap)
+
+
+@pytest.mark.parametrize(
+    ("changes", "remove", "message"),
+    [
+        ({"complete": False, "censor_reason": "source_gap"}, (), "incomplete or censored exposure"),
+        ({"censor_reason": "source_gap"}, (), "incomplete or censored exposure"),
+        ({"complete": None}, (), "complete must be boolean"),
+        ({}, ("censor_reason",), "incomplete or censored exposure"),
+    ],
+)
+def test_training_artifact_rejects_censored_or_unproven_exposures(changes, remove, message):
+    record = {
+        "family_id": "family-a",
+        "episode_id": "episode-1",
+        "context": "sandbox.read::inspect",
+        "duration_ms": 1000.0,
+        "event_count": 1,
+        "complete": True,
+        "censor_reason": None,
+        "source_schema_sha256": "c" * 64,
+    }
+    record.update(changes)
+    for field in remove:
+        record.pop(field)
+    splits = {
+        "training_families": ["family-a"],
+        "validation_families": ["family-b"],
+        "test_families": ["family-c"],
+        "source_revision": "b" * 40,
+    }
+    with pytest.raises(ValueError, match=message):
+        fit_hazard_artifact([record], splits, minimum_training_families=1)
 
 
 def test_low_level_fit_cannot_be_used_as_a_production_m13_artifact():
