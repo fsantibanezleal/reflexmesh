@@ -5,6 +5,7 @@ import uuid
 
 import pytest
 from reflexmesh.learning import HazardExposureRecorder
+from reflexmesh.learning.hazard import fit_hazard_artifact
 
 SOURCE_SCHEMA = "a" * 64
 RESOURCE = "private/path/never-export-this"
@@ -47,7 +48,10 @@ def test_complete_window_counts_only_exact_revisions_and_redacts_resource_ids():
     assert row.complete
     assert row.event_count == 1
     assert row.duration_ms == pytest.approx(30.0)
-    assert row.to_training_row()["event_count"] == 1
+    training_row = row.to_training_row()
+    assert training_row["event_count"] == 1
+    assert training_row["complete"] is True
+    assert training_row["censor_reason"] is None
     serialized = json.dumps(row.to_dict())
     assert RESOURCE not in serialized
     assert "unrelated" not in serialized
@@ -93,6 +97,26 @@ def test_incomplete_or_unverifiable_windows_are_censored(
     assert row.censor_reason == reason
     with pytest.raises(ValueError, match="censored"):
         row.to_training_row()
+
+
+def test_censored_recorder_output_is_refused_by_the_artifact_fitter():
+    model = recorder()
+    begin(model)
+    model.observe_revision(
+        "w1", source_id="broker", source_sequence=6, resource_id=RESOURCE, revision=4
+    )
+    row = model.finish(
+        "w1", source_watermarks={"broker": 6}, outcome_status="completed_verified"
+    )
+    assert row.complete is False
+    splits = {
+        "training_families": [row.family_id],
+        "validation_families": [str(uuid.uuid4())],
+        "test_families": [str(uuid.uuid4())],
+        "source_revision": "b" * 40,
+    }
+    with pytest.raises(ValueError, match="incomplete or censored exposure"):
+        fit_hazard_artifact([row.to_dict()], splits, minimum_training_families=1)
 
 
 def test_missing_or_unregistered_event_sources_fail_closed():
