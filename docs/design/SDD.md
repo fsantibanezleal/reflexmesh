@@ -1,5 +1,5 @@
 # Reflexmesh software design
-Date: 2026-12-13. Published package: 0.1.3. Candidate release: 0.1.4, tracked by issue #45. M13 remains unaccepted until issue #41's calibration and matched-evaluation gates pass.
+Date: 2026-12-15. Published package: 0.1.4. Candidate release: 0.1.5, tracked by issue #41. The exposure recorder is opt-in instrumentation; M13 remains unaccepted until trusted source integration, authentic family-held-out data, calibration, independent review, and matched-evaluation gates pass.
 
 ## Review and migration record
 This document consolidates the research-backed architecture and implementation authorized on September 20. ADR-0075 was adopted on September 22, after that implementation and experiment had started. This is an explicit migration, not a retroactive claim that this document was reviewed before development. The user's September 23 instruction authorizes completing the existing scope. New scope requires its own design.
@@ -78,7 +78,7 @@ Training row `(c, d, n)` contributes `n` verified revisions and `d` milliseconds
 
 The fitted action-context table is bounded by configuration; fitting aggregates keyed sufficient statistics and prediction is scalar. Python is selected for the estimator because the existing policy/training seam is Python and no profile shows this scalar update is a bottleneck; Rust remains the independent broker. Numba, native kernels, GPU and browser/WASM are not justified without measured end-to-end gains that outweigh compilation, copy, warmup and distribution costs. Acceptance measures model load, cold/warm prediction, whole-policy latency, planner calls/tokens, CPU and peak RSS.
 
-The implementation can fit and load provenance-bound artifacts and refuses unprovenanced models. It is **not connected to a validated event-exposure collection pipeline yet**: fixed-step task fixtures do not establish wall-clock exposure or exact recurrent revision counts. No simulator output is to be relabelled as those measurements. Before inclusion in any method matrix, add a source that captures action start/end and each verified revision, prove family-disjoint splits, and compare against M01, M12, PlanFence, fixed/asynchronous delegation and full replanning on identical workloads. Report calibration separately from outcomes, retain failures, and measure planner use, latency, CPU and memory. Implementation alone is not an accepted research result.
+The implementation can fit and load provenance-bound artifacts and refuses unprovenanced models. `HazardExposureRecorder` now defines an opt-in, monotonic, sequence-checked source contract; hard limits cap one recorder at 1,024 active windows, 64 sources, 1,024 tracked resources per window, 128-character window IDs and 4,096-character resource IDs. Resource identifiers are HMACed with an ephemeral per-window key before the event digest so records cannot be correlated or dictionary-guessed through that digest. This data-minimization measure does not make caller-approved context or UUIDs anonymous, and the recorder does not authenticate the source or discover revisions by itself. It is **not connected to a validated event-exposure source yet**: fixed-step task fixtures do not establish wall-clock exposure or exact recurrent revision counts, and no actual product workflow currently emits a complete cursor-bound stream. No simulator output is to be relabelled as authentic product data. Before inclusion in any method matrix, connect an authoritative source that captures action start/end and every verified revision, prove family-disjoint splits, and compare against M01, M12, PlanFence, fixed/asynchronous delegation and full replanning on identical workloads. Report calibration separately from outcomes, retain failures, and measure instrumentation overhead, planner use, latency, CPU and memory. Implementation alone is not an accepted research result.
 
 ## Case taxonomy and coverage
 C01-C04 cover files, indexing, validation and build recovery. C05-C08 cover HTTP retry, ambiguous writes, process cancellation and restart. C09-C12 cover bounded storage, DAGs, revision conflict and agent jobs. C13-C16 cover planner deadlines, invalid arguments, untrusted text and missing evidence. C17-C20 cover new capabilities, event ordering, reliability drift and actual crash recovery.
@@ -147,6 +147,12 @@ R-025 WHEN M13 lacks configured action context or horizon inputs, THE controller
 Gate: tests/test_learning_metacontrol.py::test_m13_fails_closed_when_action_context_has_no_configured_horizon
 R-026 WHEN an episode ends, THE M13 runtime SHALL clear episode-local observations while retaining the validated training artifact.
 Gate: tests/test_volatility.py::test_episode_adaptation_is_timed_and_reset_preserves_fitted_artifact
+R-027 WHEN an exposure source has a sequence gap, unverifiable revision jump, incomplete source watermark, or nonverified terminal result, THE recorder SHALL emit a censored row that the fitter refuses.
+Gate: tests/test_hazard_exposure.py::test_censored_recorder_output_is_refused_by_the_artifact_fitter
+R-028 WHEN an exposure row enters a fitted artifact, THE fitter SHALL bind its authoritative source-schema digest into the training-data provenance.
+Gate: tests/test_volatility.py::test_training_artifact_enforces_family_split_and_binds_provenance
+R-029 WHEN an exposure recorder shuts down with an active window, THE recorder SHALL emit a censored record that cannot enter training.
+Gate: tests/test_hazard_exposure.py::test_orderly_shutdown_returns_only_censored_records
 ```
 
 Feature requirements, design and convergence are in [features](features/). The evidence report is [corrected evaluation](../evaluation/corrected-results.md).

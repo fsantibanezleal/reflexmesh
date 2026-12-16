@@ -1,6 +1,6 @@
 # Resource-scoped proposal validation
 
-The 0.1.3 package is published. The M13 implementation is being prepared for 0.1.4 under issue #45; its package release does not satisfy issue #41's calibration, independent-review, or matched-efficacy gates.
+The 0.1.4 package is published. The 0.1.5 candidate adds the bounded exposure recorder; its package release does not establish trusted Neuraxis source collection, M13 calibration, independent review, or matched efficacy under issue #41.
 
 | requirement | adversarial check | gate |
 |---|---|---|
